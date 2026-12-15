@@ -1,0 +1,50 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: smartclass_postgres
+    environment:
+      POSTGRES_USER: smartclass_app
+      POSTGRES_PASSWORD: change_this_strong_password
+      POSTGRES_DB: smartclass_db
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/src/database/migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U smartclass_app -d smartclass_db']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: smartclass_redis
+    command: redis-server --requirepass change_this_redis_password
+    ports:
+      - '6379:6379'
+
+  minio:
+    image: minio/minio:latest
+    container_name: smartclass_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: smartclass_minio
+      MINIO_ROOT_PASSWORD: change_this_minio_secret
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    volumes:
+      - miniodata:/data
+
+  clamav:
+    image: clamav/clamav:stable
+    container_name: smartclass_clamav
+    ports:
+      - '3310:3310'
+
+volumes:
+  pgdata:
+  miniodata:

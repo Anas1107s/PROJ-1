@@ -1,0 +1,20 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+firebase-service-account.json
+google-services.json
+
+# Node / Backend
+node_modules/
+dist/
+coverage/
+uploads/
+storage/
+
+# Android / Gradle
+android/SmartClass/.gradle/
+android/SmartClass/local.properties
+android/SmartClass/**/build/
+*.iml
+.idea/
