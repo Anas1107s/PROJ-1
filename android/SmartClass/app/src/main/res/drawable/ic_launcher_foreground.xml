@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Smartboard outer white bezel -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,30C31.24,30 29,32.24 29,35V62C29,64.76 31.24,67 34,67H78C80.76,67 83,64.76 83,62V35C83,32.24 80.76,30 78,30H34Z" />
+    <!-- Subtle inner smartboard recess -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M35.5,33.5C33.84,33.5 32.5,34.84 32.5,36.5V60.5C32.5,62.16 33.84,63.5 35.5,63.5H76.5C78.16,63.5 79.5,62.16 79.5,60.5V36.5C79.5,34.84 78.16,33.5 76.5,33.5H35.5Z" />
+    <!-- Crisp inner white smartboard screen -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,35.5C34.9,35.5 34,36.4 34,37.5V59.5C34,60.6 34.9,61.5 36,61.5H76C77.1,61.5 78,60.6 78,59.5V37.5C78,36.4 77.1,35.5 76,35.5H36Z" />
+    <!-- Open book glyph on board (Google Blue) -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M43,40.5C43,39.4 43.9,38.5 45,38.5H54.5C55.6,38.5 56.5,39.4 56.5,40.5V54.5C56.5,54.5 55.2,56.5 50.2,56.5H45C43.9,56.5 43,55.6 43,54.5V40.5Z" />
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M56.5,40.5C56.5,39.4 57.4,38.5 58.5,38.5H67.5C68.6,38.5 69.5,39.4 69.5,40.5V54.5C69.5,55.6 68.6,56.5 67.5,56.5H62.5C57.8,56.5 56.5,54.5 56.5,54.5V40.5Z" />
+    <!-- White lesson play triangle inside book -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47.8,44.2L53.8,47.5L47.8,50.8Z" />
+    <!-- Warm amber marker ledge bar -->
+    <path
+        android:fillColor="#FBBC04"
+        android:pathData="M62.5,63.2H73.5C74.2,63.2 74.7,63.7 74.7,64.4C74.7,65.1 74.2,65.6 73.5,65.6H62.5C61.8,65.6 61.3,65.1 61.3,64.4C61.3,63.7 61.8,63.2 62.5,63.2Z" />
+    <!-- Slate cutout ring behind figures for clean silhouette separation -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M34.5,53.5m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0" />
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M23,77.5C23,70.2 28.1,64.5 34.5,64.5C40.9,64.5 46,70.2 46,77.5V79H23V77.5Z" />
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M48,60m-5.5,0a5.5,5.5 0,1 1,11 0a5.5,5.5 0,1 1,-11 0" />
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M40.5,77.5C40.5,72 43.8,68 48,68C52.2,68 55.5,72 55.5,77.5V79H40.5V77.5Z" />
+    <!-- Secondary green student silhouette -->
+    <path
+        android:fillColor="#137333"
+        android:pathData="M48,60m-3.9,0a3.9,3.9 0,1 1,7.8 0a3.9,3.9 0,1 1,-7.8 0" />
+    <path
+        android:fillColor="#137333"
+        android:pathData="M42.2,76.8C42.2,72.9 44.8,69.8 48,69.8C51.2,69.8 53.8,72.9 53.8,76.8C53.8,77.3 53.4,77.7 52.9,77.7H43.1C42.6,77.7 42.2,77.3 42.2,76.8Z" />
+    <!-- Primary blue mentor/lead student silhouette -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M34.5,53.5m-5.8,0a5.8,5.8 0,1 1,11.6 0a5.8,5.8 0,1 1,-11.6 0" />
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M25.2,76.5C25.2,70.8 29.4,66.2 34.5,66.2C39.6,66.2 43.8,70.8 43.8,76.5C43.8,77.2 43.2,77.7 42.5,77.7H26.5C25.8,77.7 25.2,77.2 25.2,76.5Z" />
+</vector>
