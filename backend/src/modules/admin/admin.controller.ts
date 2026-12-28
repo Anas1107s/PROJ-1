@@ -22,6 +22,8 @@ import {
   AdminUpdateExamScheduleDto,
   AdminUpdateUserDto,
   AdminUserMessagingRestrictionDto,
+  CreateFinancialRecordDto,
+  UpdateFinancialRecordDto,
 } from './dto/school-admin.dto';
 
 @ApiTags('Administration')
@@ -263,6 +265,46 @@ export class AdminController {
   @Get('reports')
   getReports(@CurrentUser() user: AuthUser) {
     return this.workspaceService.getComprehensiveReports(user.institutionId);
+  }
+
+  // Financial Records (Strictly School Admin Only)
+  @RequirePermissions('reports.institution.view')
+  @Get('financials')
+  listFinancials(
+    @CurrentUser() user: AuthUser,
+    @Query('recordType') recordType?: string,
+    @Query('status') status?: string,
+    @Query('partyGroup') partyGroup?: string,
+  ) {
+    return this.workspaceService.listFinancialRecords(user.institutionId, { recordType, status, partyGroup });
+  }
+
+  @RequirePermissions('institutions.settings.manage')
+  @Post('financials')
+  createFinancial(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateFinancialRecordDto,
+  ) {
+    return this.workspaceService.createFinancialRecord(user.institutionId, user.id, dto);
+  }
+
+  @RequirePermissions('institutions.settings.manage')
+  @Patch('financials/:id')
+  updateFinancial(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateFinancialRecordDto,
+  ) {
+    return this.workspaceService.updateFinancialRecord(user.institutionId, user.id, id, dto);
+  }
+
+  @RequirePermissions('institutions.settings.manage')
+  @Delete('financials/:id')
+  deleteFinancial(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.workspaceService.deleteFinancialRecord(user.institutionId, user.id, id);
   }
 
   // Institution Settings

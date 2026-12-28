@@ -73,6 +73,13 @@ export class Course {
   @Column({ length: 20, unique: true, nullable: true })
   classCode: string | null;
 
+  @Index({ unique: true })
+  @Column({ length: 64, unique: true, nullable: true })
+  classCodeHash: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  classCodeEncrypted: string | null;
+
   @Column({ default: true })
   codeEnabled: boolean;
 

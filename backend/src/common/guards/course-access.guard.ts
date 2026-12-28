@@ -44,12 +44,6 @@ export class CourseAccessGuard implements CanActivate {
       throw new NotFoundException('Class not found');
     }
 
-    // Platform Super Admin has global read/governance visibility across institutions
-    if (user.roles.includes(RoleName.PLATFORM_SUPER_ADMIN)) {
-      request.course = course;
-      return true;
-    }
-
     // Strict tenant isolation: never allow cross-institution access
     if (course.institutionId !== user.institutionId) {
       throw new ForbiddenException('Access denied: cross-institution access is forbidden');

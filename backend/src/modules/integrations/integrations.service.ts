@@ -1,7 +1,9 @@
-import { Injectable, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, ForbiddenException, NotFoundException, Optional, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
 import { IsArray, IsBoolean, IsObject, IsOptional, IsString } from 'class-validator';
+import * as crypto from 'crypto';
 
 import { IntegrationConnection } from '../../database/entities/integration-connection.entity';
 import { Enrollment } from '../../database/entities/enrollment.entity';
@@ -20,8 +22,12 @@ export class ConfigureIntegrationDto {
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
+const EPHEMERAL_INTEGRATION_KEY = crypto.randomBytes(32);
+
 @Injectable()
 export class IntegrationsService {
+  private readonly logger = new Logger(IntegrationsService.name);
+
   constructor(
     private readonly auditService: AuditService,
     @InjectRepository(IntegrationConnection) private readonly intRepo: Repository<IntegrationConnection>,
@@ -30,10 +36,87 @@ export class IntegrationsService {
     @InjectRepository(Exam) private readonly examRepo: Repository<Exam>,
     @InjectRepository(Course) private readonly courseRepo: Repository<Course>,
     @Optional() @InjectRepository(Institution) private readonly instRepo?: Repository<Institution>,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
+  private resolveIntegrationKey(): Buffer {
+    const raw =
+      this.configService?.get<string>('INTEGRATION_ENCRYPTION_KEY') ||
+      this.configService?.get<string>('FILE_ENCRYPTION_KEY') ||
+      process.env.INTEGRATION_ENCRYPTION_KEY ||
+      process.env.FILE_ENCRYPTION_KEY;
+    const isProd =
+      (this.configService?.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'production';
+    if (isProd && (!raw || raw.length < 32)) {
+      throw new Error(
+        'INTEGRATION_ENCRYPTION_KEY or FILE_ENCRYPTION_KEY (>=32 chars) is required in production',
+      );
+    }
+    if (!raw || raw.length < 16) {
+      return EPHEMERAL_INTEGRATION_KEY;
+    }
+    return crypto.createHash('sha256').update(raw, 'utf8').digest();
+  }
+
+  private encryptConfig(
+    config: Record<string, any> | null | undefined,
+    institutionId: string,
+    serviceName: string,
+  ): Record<string, any> | null {
+    if (!config || Object.keys(config).length === 0) return config ?? null;
+    if (config.__encrypted === 'AES-256-GCM') return config;
+
+    const key = this.resolveIntegrationKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(`integration:${institutionId}:${serviceName}`, 'utf8'));
+    const ciphertext = Buffer.concat([
+      cipher.update(JSON.stringify(config), 'utf8'),
+      cipher.final(),
+    ]);
+    return {
+      __encrypted: 'AES-256-GCM',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+    };
+  }
+
+  private decryptConfig(
+    raw: Record<string, any> | null | undefined,
+    institutionId: string,
+    serviceName: string,
+  ): Record<string, any> | null {
+    if (!raw) return null;
+    if (raw.__encrypted !== 'AES-256-GCM') return raw;
+    try {
+      const key = this.resolveIntegrationKey();
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(raw.iv, 'base64'),
+      );
+      decipher.setAAD(Buffer.from(`integration:${institutionId}:${serviceName}`, 'utf8'));
+      decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
+      const plain = Buffer.concat([
+        decipher.update(Buffer.from(raw.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      return JSON.parse(plain);
+    } catch (err) {
+      this.logger.warn(
+        `Failed to decrypt integration config for ${serviceName}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
   async listIntegrations(institutionId: string) {
-    return this.intRepo.find({ where: { institutionId }, order: { createdAt: 'ASC' } });
+    const rows = await this.intRepo.find({ where: { institutionId }, order: { createdAt: 'ASC' } });
+    return rows.map((row) => ({
+      ...row,
+      config: this.decryptConfig(row.config, row.institutionId, row.serviceName),
+    }));
   }
 
   async configureIntegration(user: AuthUser, dto: ConfigureIntegrationDto) {
@@ -45,18 +128,23 @@ export class IntegrationsService {
       where: { institutionId: user.institutionId, serviceName: dto.serviceName },
     });
     const hasCreds = Boolean(dto.config && Object.keys(dto.config).length > 0);
+    const encryptedConfig =
+      dto.config !== undefined
+        ? this.encryptConfig(dto.config, user.institutionId, dto.serviceName)
+        : undefined;
+
     if (!conn) {
       conn = this.intRepo.create({
         institutionId: user.institutionId,
         serviceName: dto.serviceName,
         authorizedScopes: dto.authorizedScopes,
-        config: dto.config ?? null,
+        config: encryptedConfig ?? null,
         isActive: dto.isActive ?? false,
         connectionStatus: hasCreds ? 'CONFIGURED' : 'REQUIRES_CREDENTIALS',
       });
     } else {
       conn.authorizedScopes = dto.authorizedScopes;
-      if (dto.config !== undefined) conn.config = dto.config;
+      if (encryptedConfig !== undefined) conn.config = encryptedConfig;
       if (dto.isActive !== undefined) conn.isActive = dto.isActive;
       conn.connectionStatus = hasCreds ? 'CONFIGURED' : 'REQUIRES_CREDENTIALS';
     }
@@ -71,7 +159,10 @@ export class IntegrationsService {
       details: { serviceName: saved.serviceName, scopes: saved.authorizedScopes },
     });
 
-    return saved;
+    return {
+      ...saved,
+      config: this.decryptConfig(saved.config, saved.institutionId, saved.serviceName),
+    };
   }
 
   /**

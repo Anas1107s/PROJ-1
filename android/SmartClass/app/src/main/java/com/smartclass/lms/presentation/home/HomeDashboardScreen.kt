@@ -98,12 +98,19 @@ fun HomeDashboardScreen(
     onSwitchAccount: (String) -> Unit,
     onTriggerSync: () -> Unit,
     onClearFeedback: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSelectDashboardRole: (DashboardRole) -> Unit = {},
+    onSelectGuardianChild: (String) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchFilterChange: (String) -> Unit = {},
+    onClearSearch: () -> Unit = {},
+    onOpenAssignment: (String, String) -> Unit = { cid, _ -> onOpenClass(cid) }
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val s = LocalAppStrings.current
 
     var showFabSheet by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
@@ -139,14 +146,16 @@ fun HomeDashboardScreen(
         }
     }
 
-    val isTeacher = uiState.courses.any { it.myRole == "TEACHER" || it.myRole == "CO_TEACHER" } ||
-        session.roles.any { it == "TEACHER" || it == "CO_TEACHER" }
-    val isAdmin = session.roles.contains("ADMIN")
-    val isGuardianOnly = session.roles.contains("GUARDIAN") && !isTeacher && !session.roles.contains("STUDENT")
+    val activeRole = uiState.selectedRole
+    val rolePalette = rememberRoleDashboardPalette(activeRole)
+    val isTeacher = activeRole == DashboardRole.TEACHER
+    val isAdmin = activeRole == DashboardRole.ADMIN
+    val isGuardianOnly = activeRole == DashboardRole.GUARDIAN
+    val isStudent = activeRole == DashboardRole.STUDENT
     val permsLoaded = uiState.effectivePermissions.isNotEmpty()
-    val canCreateClass = !permsLoaded || uiState.effectivePermissions.contains("classrooms.create")
-    val canJoinClass = !permsLoaded || uiState.effectivePermissions.contains("classrooms.join")
-    val canManagePermissions = isAdmin || uiState.effectivePermissions.contains("permissions.manage")
+    val canCreateClass = isTeacher && (!permsLoaded || uiState.effectivePermissions.contains("classrooms.create"))
+    val canJoinClass = isStudent && (!permsLoaded || uiState.effectivePermissions.contains("classrooms.join"))
+    val canManagePermissions = isAdmin && (uiState.effectivePermissions.contains("permissions.manage") || !permsLoaded)
 
     val studentTodoCount = (uiState.studentDashboard?.upcomingAssignments?.size ?: 0) +
         (uiState.studentDashboard?.missingAssignments?.size ?: 0)
@@ -202,10 +211,10 @@ fun HomeDashboardScreen(
             Spacer(Modifier.height(8.dp))
 
             NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_classes)) },
+                label = { Text(if (isAdmin) "${s.roleAdmin} · ${s.institutionOverview}" else if (isGuardianOnly) s.parentPortal else s.classes) },
                 selected = true,
                 onClick = closeDrawer,
-                icon = { Icon(Icons.Default.Home, contentDescription = stringResource(R.string.nav_classes)) },
+                icon = { Icon(Icons.Default.Home, contentDescription = "Dashboard") },
                 colors = NavigationDrawerItemDefaults.colors(
                     selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -214,24 +223,26 @@ fun HomeDashboardScreen(
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
             NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_calendar)) },
+                label = { Text(s.calendar) },
                 selected = false,
                 onClick = { closeDrawer(); onOpenCalendar() },
-                icon = { Icon(Icons.Default.CalendarToday, contentDescription = stringResource(R.string.nav_calendar)) },
+                icon = { Icon(Icons.Default.CalendarToday, contentDescription = s.calendar) },
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
+            if (!isGuardianOnly) {
+                NavigationDrawerItem(
+                    label = { Text(s.timetable) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenTimetable() },
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = s.timetable) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
             NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_timetable)) },
-                selected = false,
-                onClick = { closeDrawer(); onOpenTimetable() },
-                icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.nav_timetable)) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_notifications)) },
+                label = { Text(s.notifications) },
                 selected = false,
                 onClick = { closeDrawer(); onOpenNotifications() },
-                icon = { Icon(Icons.Default.NotificationsNone, contentDescription = stringResource(R.string.nav_notifications)) },
+                icon = { Icon(Icons.Default.NotificationsNone, contentDescription = s.notifications) },
                 badge = {
                     if (uiState.unreadNotifications > 0) {
                         Badge { Text("${uiState.unreadNotifications}") }
@@ -240,10 +251,10 @@ fun HomeDashboardScreen(
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
 
-            val teachingCourses = uiState.courses.filter { it.myRole == "TEACHER" || it.myRole == "CO_TEACHER" }
-            val enrolledCourses = uiState.courses.filter { it.myRole != "TEACHER" && it.myRole != "CO_TEACHER" }
+            val teachingCourses = if (isTeacher) uiState.courses.filter { it.myRole == "TEACHER" || it.myRole == "CO_TEACHER" } else emptyList()
+            val enrolledCourses = if (isStudent) uiState.courses.filter { it.myRole != "TEACHER" && it.myRole != "CO_TEACHER" } else emptyList()
 
-            if (teachingCourses.isNotEmpty()) {
+            if (isTeacher) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant
@@ -253,6 +264,22 @@ fun HomeDashboardScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.toReview) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenTodo() },
+                    icon = { Icon(Icons.AutoMirrored.Filled.Grading, contentDescription = s.toReview) },
+                    badge = {
+                        if (teacherReviewCount > 0) {
+                            Text(
+                                "$teacherReviewCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
                 teachingCourses.forEachIndexed { idx, c ->
                     val cTheme = classroomCourseTheme(c.id, c.subject, idx)
@@ -285,7 +312,7 @@ fun HomeDashboardScreen(
                 }
             }
 
-            if (enrolledCourses.isNotEmpty() || !isGuardianOnly) {
+            if (isStudent) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant
@@ -296,31 +323,23 @@ fun HomeDashboardScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
                 )
-                if (!isGuardianOnly) {
-                    val todoLabel = stringResource(if (isTeacher && enrolledCourses.isEmpty()) R.string.nav_to_review else R.string.nav_todo)
-                    NavigationDrawerItem(
-                        label = { Text(todoLabel) },
-                        selected = false,
-                        onClick = { closeDrawer(); onOpenTodo() },
-                        icon = {
-                            Icon(
-                                if (isTeacher && enrolledCourses.isEmpty()) Icons.AutoMirrored.Filled.Grading else Icons.AutoMirrored.Filled.FactCheck,
-                                contentDescription = todoLabel
+                val todoLabel = s.todo
+                NavigationDrawerItem(
+                    label = { Text(todoLabel) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenTodo() },
+                    icon = { Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = todoLabel) },
+                    badge = {
+                        if (studentTodoCount > 0) {
+                            Text(
+                                "$studentTodoCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                        },
-                        badge = {
-                            val count = if (isTeacher && enrolledCourses.isEmpty()) teacherReviewCount else studentTodoCount
-                            if (count > 0) {
-                                Text(
-                                    "$count",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                    )
-                }
+                        }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
                 enrolledCourses.forEachIndexed { idx, c ->
                     val cTheme = classroomCourseTheme(c.id, c.subject, idx)
                     NavigationDrawerItem(
@@ -357,95 +376,97 @@ fun HomeDashboardScreen(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_offline_files)) },
-                selected = false,
-                onClick = { closeDrawer(); onOpenOfflineFiles() },
-                icon = { Icon(Icons.Default.OfflinePin, contentDescription = stringResource(R.string.nav_offline_files)) },
-                badge = {
-                    if (uiState.pendingSyncCount > 0) {
-                        Badge { Text("${uiState.pendingSyncCount}") }
-                    }
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_archived_classes)) },
-                selected = false,
-                onClick = { closeDrawer(); onOpenArchived() },
-                icon = { Icon(Icons.Default.Inventory2, contentDescription = stringResource(R.string.nav_archived_classes)) },
-                badge = {
-                    val hiddenOrArch = uiState.archivedCourses.size + uiState.hiddenCourseIds.size
-                    if (hiddenOrArch > 0) {
-                        Text(
-                            "$hiddenOrArch",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_classroom_folders)) },
-                selected = false,
-                onClick = { closeDrawer(); onOpenClassroomFolders() },
-                icon = { Icon(Icons.Default.FolderOpen, contentDescription = stringResource(R.string.nav_classroom_folders)) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_analytics)) },
-                selected = false,
-                onClick = { closeDrawer(); onOpenAnalytics() },
-                icon = { Icon(Icons.Default.BarChart, contentDescription = stringResource(R.string.nav_analytics)) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-            if (session.roles.contains("GUARDIAN")) {
+            if (isStudent || isTeacher) {
                 NavigationDrawerItem(
-                    label = { Text("Parent & Guardian Portal") },
+                    label = { Text(s.offlineFiles) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenOfflineFiles() },
+                    icon = { Icon(Icons.Default.OfflinePin, contentDescription = s.offlineFiles) },
+                    badge = {
+                        if (uiState.pendingSyncCount > 0) {
+                            Badge { Text("${uiState.pendingSyncCount}") }
+                        }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.archivedClasses) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenArchived() },
+                    icon = { Icon(Icons.Default.Inventory2, contentDescription = s.archivedClasses) },
+                    badge = {
+                        val hiddenOrArch = uiState.archivedCourses.size + uiState.hiddenCourseIds.size
+                        if (hiddenOrArch > 0) {
+                            Text(
+                                "$hiddenOrArch",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.classroomFolders) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenClassroomFolders() },
+                    icon = { Icon(Icons.Default.FolderOpen, contentDescription = s.classroomFolders) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+                NavigationDrawerItem(
+                    label = { Text(s.analytics) },
+                    selected = false,
+                    onClick = { closeDrawer(); onOpenAnalytics() },
+                    icon = { Icon(Icons.Default.BarChart, contentDescription = s.analytics) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
+            if (isGuardianOnly) {
+                NavigationDrawerItem(
+                    label = { Text(s.parentPortal) },
                     selected = false,
                     onClick = { closeDrawer(); onOpenParentPortal() },
-                    icon = { Icon(Icons.Default.FamilyRestroom, contentDescription = "Parent & Guardian Portal") },
+                    icon = { Icon(Icons.Default.FamilyRestroom, contentDescription = s.parentPortal) },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
             }
             if (isAdmin) {
                 NavigationDrawerItem(
-                    label = { Text(stringResource(R.string.nav_admin)) },
+                    label = { Text("${s.adminConsole} & ${s.financials}") },
                     selected = false,
                     onClick = { closeDrawer(); onOpenAdmin() },
-                    icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = stringResource(R.string.nav_admin)) },
+                    icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = s.adminConsole) },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
             }
             if (canManagePermissions) {
                 NavigationDrawerItem(
-                    label = { Text("Role & Permission Control") },
+                    label = { Text(s.permissions) },
                     selected = false,
                     onClick = { closeDrawer(); onOpenRolePermissions() },
-                    icon = { Icon(Icons.Default.Tune, contentDescription = "Role & Permission Control") },
+                    icon = { Icon(Icons.Default.Tune, contentDescription = s.permissions) },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
             }
             NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_settings)) },
+                label = { Text(s.settings) },
                 selected = false,
                 onClick = { closeDrawer(); onOpenSettings() },
-                icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.nav_settings)) },
+                icon = { Icon(Icons.Default.Settings, contentDescription = s.settings) },
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
             NavigationDrawerItem(
-                label = { Text(stringResource(R.string.nav_help)) },
+                label = { Text(s.help) },
                 selected = false,
                 onClick = { closeDrawer(); onOpenHelp() },
-                icon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = stringResource(R.string.nav_help)) },
+                icon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = s.help) },
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
             NavigationDrawerItem(
-                label = { Text("Switch Light / Dark theme") },
+                label = { Text(s.switchTheme) },
                 selected = false,
                 onClick = { closeDrawer(); onToggleTheme() },
-                icon = { Icon(Icons.Default.Contrast, contentDescription = "Toggle theme") },
+                icon = { Icon(Icons.Default.Contrast, contentDescription = s.switchTheme) },
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
             Spacer(Modifier.navigationBarsPadding())
@@ -454,12 +475,13 @@ fun HomeDashboardScreen(
 
     val homeScaffold: @Composable () -> Unit = {
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = rolePalette.screenBg,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 1.dp
+                    color = rolePalette.topBarBg,
+                    shadowElevation = if (isAdmin || isTeacher || isGuardianOnly) 0.dp else 1.dp,
+                    border = if (isAdmin || isTeacher || isGuardianOnly) BorderStroke(1.dp, rolePalette.cardBorder.copy(alpha = 0.65f)) else null
                 ) {
                     Row(
                         modifier = Modifier
@@ -483,8 +505,8 @@ fun HomeDashboardScreen(
                             }
                             Text(
                                 text = buildAnnotatedString {
-                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Smart") }
-                                    withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = MaterialTheme.colorScheme.primary)) {
+                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = rolePalette.textPrimary)) { append("Smart") }
+                                    withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = rolePalette.primary)) {
                                         append("Class")
                                     }
                                 },
@@ -498,7 +520,7 @@ fun HomeDashboardScreen(
                             IconButton(onClick = onOpenSearch) {
                                 Icon(
                                     Icons.Default.Search,
-                                    contentDescription = "Search",
+                                    contentDescription = s.search,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -512,7 +534,7 @@ fun HomeDashboardScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.NotificationsNone,
-                                        contentDescription = "Notifications",
+                                        contentDescription = s.notifications,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -545,9 +567,9 @@ fun HomeDashboardScreen(
                     FloatingActionButton(
                         onClick = { showFabSheet = true },
                         shape = RoundedCornerShape(16.dp),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                        containerColor = rolePalette.fabBg,
+                        contentColor = rolePalette.fabContent,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Join or create class", modifier = Modifier.size(26.dp))
                     }
@@ -582,17 +604,26 @@ fun HomeDashboardScreen(
                         ) {
                             ClassroomFeedList(
                                 uiState = uiState,
+                                displayName = session.displayName,
+                                rolePalette = rolePalette,
                                 gridColumns = windowInfo.gridColumns,
                                 horizontalPadding = windowInfo.horizontalPadding,
                                 isTeacher = isTeacher,
                                 isAdmin = isAdmin,
                                 isGuardianOnly = isGuardianOnly,
                                 onOpenClass = onOpenClass,
+                                onOpenAssignment = onOpenAssignment,
                                 onOpenTodo = onOpenTodo,
                                 onOpenAnalytics = onOpenAnalytics,
                                 onOpenParentPortal = onOpenParentPortal,
                                 onOpenNotifications = onOpenNotifications,
                                 onOpenAdmin = onOpenAdmin,
+                                onOpenRolePermissions = onOpenRolePermissions,
+                                onSelectDashboardRole = onSelectDashboardRole,
+                                onSelectGuardianChild = onSelectGuardianChild,
+                                onSearchQueryChange = onSearchQueryChange,
+                                onSearchFilterChange = onSearchFilterChange,
+                                onClearSearch = onClearSearch,
                                 onCopyCode = { code ->
                                     clipboard.setText(AnnotatedString(code))
                                     scope.launch { snackbarHostState.showSnackbar("Copied class code: $code") }
@@ -676,7 +707,7 @@ fun HomeDashboardScreen(
                             icon = { Icon(Icons.Default.CalendarToday, contentDescription = stringResource(R.string.nav_calendar)) },
                             label = { Text(stringResource(R.string.nav_calendar)) }
                         )
-                        if (!isGuardianOnly) {
+                        if (isStudent || isTeacher) {
                             val todoLabel = stringResource(if (isTeacher) R.string.nav_to_review else R.string.nav_todo)
                             NavigationRailItem(
                                 selected = false,
@@ -689,13 +720,29 @@ fun HomeDashboardScreen(
                                 },
                                 label = { Text(todoLabel) }
                             )
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = onOpenOfflineFiles,
+                                icon = { Icon(Icons.Default.OfflinePin, contentDescription = stringResource(R.string.nav_offline_files)) },
+                                label = { Text("Offline") }
+                            )
                         }
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = onOpenOfflineFiles,
-                            icon = { Icon(Icons.Default.OfflinePin, contentDescription = stringResource(R.string.nav_offline_files)) },
-                            label = { Text("Offline") }
-                        )
+                        if (isGuardianOnly) {
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = onOpenParentPortal,
+                                icon = { Icon(Icons.Default.FamilyRestroom, contentDescription = "Parent Portal") },
+                                label = { Text("Portal") }
+                            )
+                        }
+                        if (isAdmin) {
+                            NavigationRailItem(
+                                selected = false,
+                                onClick = onOpenAdmin,
+                                icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Console") },
+                                label = { Text("Admin") }
+                            )
+                        }
                         NavigationRailItem(
                             selected = false,
                             onClick = onOpenSettings,
@@ -825,7 +872,7 @@ fun HomeDashboardScreen(
                         value = code,
                         onValueChange = { code = it },
                         label = { Text("Class code") },
-                        placeholder = { Text("e.g. CS301A") },
+                        placeholder = { Text("e.g. A7K9M2X4P8Q3") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -944,6 +991,18 @@ fun HomeDashboardScreen(
                         Icon(Icons.Default.Contrast, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Switch Light / Dark theme", style = MaterialTheme.typography.bodyMedium)
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showAccountDialog = false; onSignOut() }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, null, tint = MaterialTheme.colorScheme.error)
+                        Text(LocalAppStrings.current.signOut, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
@@ -1045,17 +1104,26 @@ fun HomeDashboardScreen(
 @Composable
 private fun ClassroomFeedList(
     uiState: HomeUiState,
+    displayName: String,
+    rolePalette: RoleDashboardPalette,
     gridColumns: Int,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     isTeacher: Boolean,
     isAdmin: Boolean,
     isGuardianOnly: Boolean,
     onOpenClass: (String) -> Unit,
+    onOpenAssignment: (String, String) -> Unit,
     onOpenTodo: () -> Unit,
     onOpenAnalytics: () -> Unit,
     onOpenParentPortal: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenAdmin: () -> Unit,
+    onOpenRolePermissions: () -> Unit = {},
+    onSelectDashboardRole: (DashboardRole) -> Unit = {},
+    onSelectGuardianChild: (String) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSearchFilterChange: (String) -> Unit = {},
+    onClearSearch: () -> Unit = {},
     onCopyCode: (String) -> Unit,
     onJoinClick: () -> Unit,
     onAcceptInvitation: (String) -> Unit,
@@ -1090,13 +1158,57 @@ private fun ClassroomFeedList(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (isAdmin && uiState.adminDashboard != null) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                AdminBannerCard(admin = uiState.adminDashboard, onOpenAdmin = onOpenAdmin)
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            RoleDashboardSwitcherRow(
+                availableRoles = uiState.availableRoles,
+                selectedRole = uiState.selectedRole,
+                palette = rolePalette,
+                onSelectRole = onSelectDashboardRole
+            )
+        }
+
+        if (isAdmin) {
+            if (uiState.adminDashboard != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    AdminRoleDashboardContent(
+                        admin = uiState.adminDashboard,
+                        palette = rolePalette,
+                        searchQuery = uiState.searchQuery,
+                        searchFilter = uiState.searchFilter,
+                        isSearching = uiState.isSearching,
+                        searchResult = uiState.adminSearchResult,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onSearchFilterChange = onSearchFilterChange,
+                        onClearSearch = onClearSearch,
+                        onOpenAdmin = onOpenAdmin,
+                        onOpenPermissions = onOpenRolePermissions
+                    )
+                }
+            } else if (!uiState.isLoading) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    ScholarisCard(modifier = Modifier.fillMaxWidth(), elevation = 1.dp) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Admin Dashboard", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Unable to load live institution metrics right now. You can still open the Admin Console or retry.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = onOpenAdmin, shape = RoundedCornerShape(10.dp)) {
+                                    Text("Open Admin Console")
+                                }
+                                OutlinedButton(onClick = onOpenRolePermissions, shape = RoundedCornerShape(10.dp)) {
+                                    Text("Permissions")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        if (uiState.pendingInvitations.isNotEmpty()) {
+        if (uiState.pendingInvitations.isNotEmpty() && !isGuardianOnly && !isAdmin) {
             items(
                 items = uiState.pendingInvitations,
                 key = { "inv_${it.id}" },
@@ -1138,61 +1250,53 @@ private fun ClassroomFeedList(
 
         if (isGuardianOnly) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Parent & Guardian Summaries",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    FilledTonalButton(onClick = onOpenParentPortal, shape = CircleShape) {
-                        Text("Open Full Portal")
-                    }
-                }
-            }
-            if (uiState.guardianSummaries.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    ScholarisCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("No linked student summaries yet", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "Open the Parent Portal to submit a child link request or inspect school announcements.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(onClick = onOpenParentPortal, shape = CircleShape) {
-                                Text("Link Child / Open Portal")
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(uiState.guardianSummaries) { gs ->
-                    GuardianSummaryCard(gs, onClick = onOpenParentPortal)
-                }
+                ParentRoleDashboardContent(
+                    displayName = displayName,
+                    dashboard = uiState.guardianDashboard,
+                    selectedChildId = uiState.selectedChildId,
+                    palette = rolePalette,
+                    onSelectChild = onSelectGuardianChild,
+                    onOpenParentPortal = onOpenParentPortal
+                )
             }
         }
 
-        if (!isGuardianOnly) {
-            if (isTeacher && uiState.teacherDashboard != null) {
-                val td = uiState.teacherDashboard
-                if (td.pendingReviewCount > 0 || td.submissionsToGrade.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        TeacherToReviewBannerCard(
-                            td = td,
-                            onOpenClass = onOpenClass,
-                            onOpenTodo = onOpenTodo
-                        )
+        if (isTeacher) {
+            if (uiState.teacherDashboard != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    TeacherRoleDashboardContent(
+                        displayName = displayName,
+                        td = uiState.teacherDashboard,
+                        palette = rolePalette,
+                        searchQuery = uiState.searchQuery,
+                        searchFilter = uiState.searchFilter,
+                        isSearching = uiState.isSearching,
+                        searchResult = uiState.teacherSearchResult,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onSearchFilterChange = onSearchFilterChange,
+                        onClearSearch = onClearSearch,
+                        onOpenClass = onOpenClass,
+                        onOpenAssignment = onOpenAssignment,
+                        onOpenTodo = onOpenTodo
+                    )
+                }
+            } else if (!uiState.isLoading) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    ScholarisCard(modifier = Modifier.fillMaxWidth(), elevation = 1.dp) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Teacher Workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Unable to load teacher summary right now. Pull down to retry.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
-            } else if (uiState.studentDashboard != null) {
-                val sd = uiState.studentDashboard
+            }
+        } else if (!isGuardianOnly && !isAdmin) {
+            if (uiState.studentDashboard != null) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    StudentThisWeekCard(
-                        sd = sd,
+                    StudentRoleDashboardContent(
+                        displayName = displayName,
+                        sd = uiState.studentDashboard,
+                        palette = rolePalette,
                         onOpenClass = onOpenClass,
                         onOpenTodo = onOpenTodo,
                         onOpenAnalytics = onOpenAnalytics,
@@ -1202,7 +1306,7 @@ private fun ClassroomFeedList(
             }
         }
 
-        if (visibleCourses.isEmpty()) {
+        if (!isGuardianOnly && !isAdmin && visibleCourses.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 ScholarisCard(modifier = Modifier.fillMaxWidth(), elevation = 2.dp) {
                     Column(
@@ -1228,12 +1332,12 @@ private fun ClassroomFeedList(
                         }
                         Text("No classes here yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Tap + to create a class or join with a class code.",
+                            if (isTeacher) "Tap + to create your first class." else "Tap + to join a class with a class code.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                        if (!isGuardianOnly) {
+                        if (!isTeacher) {
                             Button(onClick = onJoinClick, shape = CircleShape) {
                                 Text("Join class")
                             }
@@ -1241,10 +1345,10 @@ private fun ClassroomFeedList(
                     }
                 }
             }
-        } else {
+        } else if (!isGuardianOnly && !isAdmin) {
             itemsIndexed(visibleCourses, key = { _, c -> c.id }) { idx, course ->
                 val dueList = if (isTeacher) teacherDueByCourse[course.id].orEmpty() else studentDueByCourse[course.id].orEmpty()
-                val canManageCourse = isAdmin || course.myRole == "TEACHER" || course.myRole == "CO_TEACHER"
+                val canManageCourse = course.myRole == "TEACHER" || course.myRole == "CO_TEACHER"
                 ClassroomCourseCard(
                     course = course,
                     colorIndex = idx,

@@ -6,7 +6,6 @@ import { User } from './user.entity';
 import { Institution } from './institution.entity';
 
 export enum RoleName {
-  PLATFORM_SUPER_ADMIN = 'PLATFORM_SUPER_ADMIN',
   STUDENT = 'STUDENT',
   TEACHER = 'TEACHER',
   CO_TEACHER = 'CO_TEACHER',

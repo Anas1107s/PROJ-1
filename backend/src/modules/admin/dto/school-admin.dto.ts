@@ -17,6 +17,8 @@ import { ClassStatus, StreamPermission } from '../../../database/entities/course
 import { EnrollmentRole } from '../../../database/entities/enrollment.entity';
 import { ExamStatus } from '../../../database/entities/exam.entity';
 import { RoleName } from '../../../database/entities/user-role.entity';
+import { FinancialPartyGroup, FinancialRecordType, FinancialStatus } from '../../../database/entities/financial-record.entity';
+import { IsNumber } from 'class-validator';
 
 export class AdminUpdateUserDto {
   @IsOptional()
@@ -320,4 +322,103 @@ export class AdminInstitutionSettingsDto {
 export class AdminBulkAssignRoleDto {
   @IsEnum(RoleName)
   role: RoleName;
+}
+
+export class CreateFinancialRecordDto {
+  @IsOptional()
+  @IsEnum(FinancialPartyGroup)
+  partyGroup?: FinancialPartyGroup;
+
+  @IsEnum(FinancialRecordType)
+  recordType: FinancialRecordType;
+
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string | null;
+
+  @IsNumber()
+  @Min(0)
+  amount: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(12)
+  currency?: string;
+
+  @IsOptional()
+  @IsEnum(FinancialStatus)
+  status?: FinancialStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  category?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  userId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  userName?: string | null;
+
+  @IsOptional()
+  @IsDateString()
+  dueDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  referenceNumber?: string | null;
+}
+
+export class UpdateFinancialRecordDto {
+  @IsOptional()
+  @IsEnum(FinancialPartyGroup)
+  partyGroup?: FinancialPartyGroup;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(200)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  amount?: number;
+
+  @IsOptional()
+  @IsEnum(FinancialStatus)
+  status?: FinancialStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  category?: string | null;
+
+  @IsOptional()
+  @IsDateString()
+  dueDate?: string | null;
+
+  @IsOptional()
+  @IsDateString()
+  paidAt?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  referenceNumber?: string | null;
 }

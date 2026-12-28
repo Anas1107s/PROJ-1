@@ -45,11 +45,7 @@ export class AssignmentsService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    if (typeof this.dataSource?.query === 'function') {
-      await this.dataSource
-        .query('ALTER TABLE assignments ADD COLUMN IF NOT EXISTS "linkedExamId" uuid NULL')
-        .catch(() => undefined);
-    }
+    // Cloud Firestore schema stores linkedExamId directly on assignment documents.
   }
 
   private async assertTeacher(courseId: string, user: AuthUser) {
@@ -461,7 +457,7 @@ export class AssignmentsService implements OnModuleInit {
     const course = await this.assertTeacher(courseId, user);
     const a = await this.assignRepo.findOne({ where: { id: assignmentId, courseId } });
     if (!a) throw new NotFoundException('Assignment not found');
-    const isAdmin = user.roles.includes(RoleName.ADMIN) || user.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
+    const isAdmin = user.roles.includes(RoleName.ADMIN);
     if (a.createdBy !== user.id && course.ownerId !== user.id && !isAdmin) {
       throw new ForbiddenException('Teachers can only delete their own assignments');
     }

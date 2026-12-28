@@ -977,6 +977,35 @@ data class TeacherPerfSummaryDto(
 )
 
 @Serializable
+data class TeacherAssignmentCompletionDto(
+    val assignmentId: String,
+    val courseId: String,
+    val courseName: String = "",
+    val title: String = "",
+    val dueAt: String? = null,
+    val totalStudents: Int = 0,
+    val submittedCount: Int = 0,
+    val gradedCount: Int = 0,
+    val pendingCount: Int = 0,
+    val missingCount: Int = 0,
+    val completionRatePercent: Double = 0.0
+)
+
+@Serializable
+data class TeacherStudentDetailDto(
+    val studentId: String,
+    val displayName: String = "Student",
+    val email: String = "",
+    val courseNames: List<String> = emptyList(),
+    val totalAssignments: Int = 0,
+    val completedAssignments: Int = 0,
+    val missingAssignments: Int = 0,
+    val completionRatePercent: Double = 0.0,
+    val attendanceRatePercent: Double = 100.0,
+    val averageScorePercent: Double = 0.0
+)
+
+@Serializable
 data class TeacherDashboardDto(
     val classes: List<CourseDto> = emptyList(),
     val totalAssignedStudents: Int = 0,
@@ -986,6 +1015,8 @@ data class TeacherDashboardDto(
     val upcomingClasses: List<TeacherUpcomingClassDto> = emptyList(),
     val attendanceOverview: TeacherAttendanceSummaryDto = TeacherAttendanceSummaryDto(),
     val studentPerformanceOverview: TeacherPerfSummaryDto = TeacherPerfSummaryDto(),
+    val assignmentCompletion: List<TeacherAssignmentCompletionDto> = emptyList(),
+    val studentDetails: List<TeacherStudentDetailDto> = emptyList(),
     val recentActivity: List<AnnouncementDto> = emptyList()
 )
 
@@ -1055,6 +1086,111 @@ data class SearchResponseDto(
 )
 
 @Serializable
+data class TeacherSearchStudentDto(
+    val studentId: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val courseIds: List<String> = emptyList(),
+    val courseNames: List<String> = emptyList(),
+    val completedAssignments: Int = 0,
+    val totalAssignments: Int = 0,
+    val missingAssignments: Int = 0,
+    val averageScorePercent: Double = 0.0
+)
+
+@Serializable
+data class TeacherSearchAssignmentDto(
+    val assignmentId: String = "",
+    val courseId: String = "",
+    val courseName: String = "",
+    val title: String = "",
+    val type: String = "ASSIGNMENT",
+    val status: String = "PUBLISHED",
+    val dueAt: String? = null,
+    val points: Double? = null,
+    val submittedCount: Int = 0,
+    val totalStudents: Int = 0
+)
+
+@Serializable
+data class TeacherSearchMarkDto(
+    val submissionId: String = "",
+    val assignmentId: String = "",
+    val assignmentTitle: String = "",
+    val courseId: String = "",
+    val courseName: String = "",
+    val studentId: String = "",
+    val studentName: String = "",
+    val studentEmail: String = "",
+    val status: String = "",
+    val earnedPoints: Double? = null,
+    val possiblePoints: Double? = null,
+    val percentage: Double? = null,
+    val isLate: Boolean = false,
+    val returnedAt: String? = null
+)
+
+@Serializable
+data class TeacherSearchResponseDto(
+    val students: List<TeacherSearchStudentDto> = emptyList(),
+    val assignments: List<TeacherSearchAssignmentDto> = emptyList(),
+    val marks: List<TeacherSearchMarkDto> = emptyList(),
+    val totalMatches: Int = 0,
+    val latencyMs: Long = 0,
+    val cached: Boolean = false
+)
+
+@Serializable
+data class AdminSearchUserDto(
+    val id: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val isActive: Boolean = true,
+    val approvalStatus: String = "APPROVED",
+    val roles: List<String> = emptyList(),
+    val courseCount: Int = 0,
+    val classNames: List<String> = emptyList()
+)
+
+@Serializable
+data class AdminSearchClassroomDto(
+    val id: String = "",
+    val name: String = "",
+    val section: String? = null,
+    val subject: String? = null,
+    val classCode: String? = null,
+    val status: String = "ACTIVE"
+)
+
+@Serializable
+data class AdminSearchFinancialDto(
+    val id: String = "",
+    val partyGroup: String = "STUDENT",
+    val recordType: String = "",
+    val title: String = "",
+    val amount: Double = 0.0,
+    val currency: String = "INR",
+    val status: String = "PENDING",
+    val category: String? = null,
+    val userName: String? = null,
+    val referenceNumber: String? = null,
+    val dueDate: String? = null,
+    val paidAt: String? = null
+)
+
+@Serializable
+data class AdminSearchResponseDto(
+    val students: List<AdminSearchUserDto> = emptyList(),
+    val teachers: List<AdminSearchUserDto> = emptyList(),
+    val parents: List<AdminSearchUserDto> = emptyList(),
+    val classrooms: List<AdminSearchClassroomDto> = emptyList(),
+    val financials: List<AdminSearchFinancialDto> = emptyList(),
+    val totalMatches: Int = 0,
+    val latencyMs: Long = 0,
+    val cached: Boolean = false
+)
+
+@Serializable
 data class AdminAttendanceOverviewDto(
     val sessionsCount: Int = 0,
     val recordsCount: Int = 0,
@@ -1081,6 +1217,81 @@ data class AdminExamPerfDto(
 )
 
 @Serializable
+data class FinancialGroupSummaryDto(
+    val totalCollected: Double = 0.0,
+    val totalPending: Double = 0.0,
+    val totalOverdue: Double = 0.0,
+    val totalPayroll: Double = 0.0,
+    val totalExpenses: Double = 0.0,
+    val netBalance: Double = 0.0,
+    val recordsCount: Int = 0,
+    val currency: String = "INR"
+)
+
+@Serializable
+data class FinancialSummaryDto(
+    val totalCollected: Double = 0.0,
+    val totalPending: Double = 0.0,
+    val totalOverdue: Double = 0.0,
+    val totalPayroll: Double = 0.0,
+    val totalExpenses: Double = 0.0,
+    val netBalance: Double = 0.0,
+    val recordsCount: Int = 0,
+    val currency: String = "INR",
+    val byGroup: Map<String, FinancialGroupSummaryDto> = emptyMap()
+)
+
+@Serializable
+data class FinancialRecordDto(
+    val id: String,
+    val institutionId: String = "",
+    val partyGroup: String = "STUDENT",
+    val recordType: String = "TUITION_FEE",
+    val title: String = "",
+    val description: String? = null,
+    val amount: Double = 0.0,
+    val currency: String = "INR",
+    val status: String = "PENDING",
+    val category: String? = null,
+    val userId: String? = null,
+    val userName: String? = null,
+    val dueDate: String? = null,
+    val paidAt: String? = null,
+    val referenceNumber: String? = null,
+    val createdAt: String? = null
+)
+
+@Serializable
+data class AdminFinancialsResponseDto(
+    val summary: FinancialSummaryDto = FinancialSummaryDto(),
+    val items: List<FinancialRecordDto> = emptyList()
+)
+
+@Serializable
+data class CreateFinancialRecordRequest(
+    val partyGroup: String = "STUDENT",
+    val recordType: String,
+    val title: String,
+    val description: String? = null,
+    val amount: Double,
+    val currency: String = "INR",
+    val status: String = "PENDING",
+    val category: String? = null,
+    val userName: String? = null,
+    val dueDate: String? = null,
+    val referenceNumber: String? = null
+)
+
+@Serializable
+data class UpdateFinancialRecordRequest(
+    val partyGroup: String? = null,
+    val status: String? = null,
+    val amount: Double? = null,
+    val title: String? = null,
+    val referenceNumber: String? = null
+)
+
+@Serializable
 data class AdminDashboardDto(
     val totalUsers: Int = 0,
     val activeUsers: Int = 0,
@@ -1095,6 +1306,7 @@ data class AdminDashboardDto(
     val attendanceOverview: AdminAttendanceOverviewDto = AdminAttendanceOverviewDto(),
     val assignmentCompletion: AdminAssignmentCompletionDto = AdminAssignmentCompletionDto(),
     val examPerformance: AdminExamPerfDto = AdminExamPerfDto(),
+    val financialSummary: FinancialSummaryDto = FinancialSummaryDto(),
     val recentActivities: List<AuditEventDto> = emptyList()
 )
 
@@ -1718,237 +1930,3 @@ data class GrantExtensionRequest(
     val reason: String? = null
 )
 
-// ==================== PLATFORM SUPER ADMIN ====================
-
-@Serializable
-data class PlatformUsageStatsDto(
-    val activeSessions24h: Int = 0,
-    val activeUsersLast7d: Int = 0,
-    val totalStorageFiles: Int = 0,
-    val newInstitutionsLast30d: Int = 0,
-    val auditEventsLast24h: Int = 0
-)
-
-@Serializable
-data class PlatformActivityDto(
-    val id: String,
-    val institutionId: String? = null,
-    val institutionName: String = "Platform",
-    val actorEmail: String? = null,
-    val eventType: String,
-    val resourceType: String? = null,
-    val resourceId: String? = null,
-    val createdAt: String
-)
-
-@Serializable
-data class SuperAdminDashboardDto(
-    val totalInstitutions: Int = 0,
-    val activeInstitutions: Int = 0,
-    val pendingInstitutions: Int = 0,
-    val suspendedInstitutions: Int = 0,
-    val deactivatedInstitutions: Int = 0,
-    val rejectedInstitutions: Int = 0,
-    val totalUsers: Int = 0,
-    val totalTeachers: Int = 0,
-    val totalStudents: Int = 0,
-    val totalParents: Int = 0,
-    val totalAdmins: Int = 0,
-    val totalSuperAdmins: Int = 0,
-    val totalClassrooms: Int = 0,
-    val activeClassrooms: Int = 0,
-    val platformUsage: PlatformUsageStatsDto = PlatformUsageStatsDto(),
-    val recentActivities: List<PlatformActivityDto> = emptyList()
-)
-
-@Serializable
-data class InstitutionStatsSummaryDto(
-    val userCount: Int = 0,
-    val activeUsersCount: Int = 0,
-    val adminCount: Int = 0,
-    val teacherCount: Int = 0,
-    val studentCount: Int = 0,
-    val parentCount: Int = 0,
-    val classroomCount: Int = 0,
-    val activeClassroomCount: Int = 0
-)
-
-@Serializable
-data class PlatformInstitutionDto(
-    val id: String,
-    val name: String,
-    val slug: String,
-    val domain: String? = null,
-    val contactEmail: String? = null,
-    val status: String = "ACTIVE",
-    val isActive: Boolean = true,
-    val subscriptionPlan: String = "STANDARD",
-    val subscriptionStatus: String = "ACTIVE",
-    val maxUsers: Int = 500,
-    val maxClassrooms: Int = 100,
-    val rejectionReason: String? = null,
-    val suspendedReason: String? = null,
-    val createdAt: String? = null,
-    val updatedAt: String? = null,
-    val stats: InstitutionStatsSummaryDto = InstitutionStatsSummaryDto()
-)
-
-@Serializable
-data class PlatformInstitutionsListDto(
-    val items: List<PlatformInstitutionDto> = emptyList(),
-    val total: Int = 0
-)
-
-@Serializable
-data class InstitutionDetailStatsDto(
-    val totalUsers: Int = 0,
-    val activeUsers: Int = 0,
-    val adminCount: Int = 0,
-    val teacherCount: Int = 0,
-    val studentCount: Int = 0,
-    val parentCount: Int = 0,
-    val totalClassrooms: Int = 0,
-    val activeClassrooms: Int = 0
-)
-
-@Serializable
-data class PlatformUserDto(
-    val id: String,
-    val email: String,
-    val displayName: String,
-    val institutionId: String? = null,
-    val institutionName: String? = null,
-    val institutionSlug: String? = null,
-    val roles: List<String> = emptyList(),
-    val isActive: Boolean = true,
-    val isVerified: Boolean = false,
-    val mfaEnabled: Boolean = false,
-    val lastLoginAt: String? = null,
-    val createdAt: String? = null
-)
-
-@Serializable
-data class PlatformInstitutionDetailDto(
-    val institution: PlatformInstitutionDto,
-    val stats: InstitutionDetailStatsDto = InstitutionDetailStatsDto(),
-    val administrators: List<PlatformUserDto> = emptyList(),
-    val recentActivities: List<PlatformActivityDto> = emptyList()
-)
-
-@Serializable
-data class CreatePlatformInstitutionRequest(
-    val name: String,
-    val slug: String,
-    val domain: String? = null,
-    val contactEmail: String? = null,
-    val subscriptionPlan: String = "STANDARD",
-    val maxUsers: Int = 500,
-    val maxClassrooms: Int = 100,
-    val initialAdminEmail: String? = null,
-    val initialAdminPassword: String? = null,
-    val initialAdminName: String? = null
-)
-
-@Serializable
-data class UpdatePlatformInstitutionRequest(
-    val name: String? = null,
-    val domain: String? = null,
-    val contactEmail: String? = null,
-    val subscriptionPlan: String? = null,
-    val subscriptionStatus: String? = null,
-    val maxUsers: Int? = null,
-    val maxClassrooms: Int? = null
-)
-
-@Serializable
-data class InstitutionReasonRequest(
-    val reason: String? = null
-)
-
-@Serializable
-data class ProvisionAdminRequest(
-    val email: String,
-    val password: String? = null,
-    val displayName: String? = null
-)
-
-@Serializable
-data class CreateSuperAdminRequest(
-    val email: String,
-    val password: String,
-    val displayName: String
-)
-
-@Serializable
-data class PlatformUsersResponseDto(
-    val items: List<PlatformUserDto> = emptyList(),
-    val total: Int = 0
-)
-
-@Serializable
-data class SecurityIssuesSummaryDto(
-    val recentSecurityAlertsCount: Int = 0,
-    val suspendedAccountsCount: Int = 0,
-    val adminsWithoutMfaCount: Int = 0
-)
-
-@Serializable
-data class PlatformSecurityIssuesDto(
-    val summary: SecurityIssuesSummaryDto = SecurityIssuesSummaryDto(),
-    val alerts: List<PlatformActivityDto> = emptyList(),
-    val suspendedAccounts: List<PlatformUserDto> = emptyList()
-)
-
-@Serializable
-data class PlatformSettingsDto(
-    val id: String = "",
-    val key: String = "global",
-    val platformName: String = "SmartClass Global Platform",
-    val supportEmail: String = "support@smartclass.edu",
-    val maintenanceMode: Boolean = false,
-    val maintenanceMessage: String? = null,
-    val allowUserSelfRegistration: Boolean = true,
-    val requireEmailVerification: Boolean = true,
-    val defaultUserRole: String = "STUDENT",
-    val enforceMfaForAdmins: Boolean = false,
-    val minPasswordLength: Int = 10,
-    val sessionTimeoutMinutes: Int = 10080,
-    val maxLoginAttempts: Int = 10,
-    val emailNotificationsEnabled: Boolean = true,
-    val pushNotificationsEnabled: Boolean = true,
-    val globalAnnouncementBanner: String? = null,
-    val institutionRegistrationMode: String = "OPEN",
-    val defaultTrialDays: Int = 14,
-    val defaultSubscriptionPlan: String = "STANDARD",
-    val paidSubscriptionsEnabled: Boolean = false,
-    val billingCurrency: String = "USD"
-)
-
-@Serializable
-data class UpdatePlatformSettingsRequest(
-    val platformName: String? = null,
-    val supportEmail: String? = null,
-    val maintenanceMode: Boolean? = null,
-    val maintenanceMessage: String? = null,
-    val allowUserSelfRegistration: Boolean? = null,
-    val requireEmailVerification: Boolean? = null,
-    val defaultUserRole: String? = null,
-    val enforceMfaForAdmins: Boolean? = null,
-    val minPasswordLength: Int? = null,
-    val sessionTimeoutMinutes: Int? = null,
-    val maxLoginAttempts: Int? = null,
-    val emailNotificationsEnabled: Boolean? = null,
-    val pushNotificationsEnabled: Boolean? = null,
-    val globalAnnouncementBanner: String? = null,
-    val institutionRegistrationMode: String? = null,
-    val defaultTrialDays: Int? = null,
-    val defaultSubscriptionPlan: String? = null,
-    val paidSubscriptionsEnabled: Boolean? = null,
-    val billingCurrency: String? = null
-)
-
-@Serializable
-data class PlatformAuditLogsResponseDto(
-    val items: List<PlatformActivityDto> = emptyList(),
-    val total: Int = 0
-)

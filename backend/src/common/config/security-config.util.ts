@@ -1,5 +1,9 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
+
+const EPHEMERAL_DEV_ACCESS_SECRET = crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_DEV_REFRESH_SECRET = crypto.randomBytes(32).toString('hex');
 
 const BLOCKED_DISPOSABLE_DOMAINS = new Set([
   'mailinator.com',
@@ -69,7 +73,7 @@ export function resolveJwtAccessSecret(configService?: ConfigService): string {
     return raw.trim();
   }
 
-  return raw?.trim() || 'dev-local-ephemeral-access-secret-not-for-prod!';
+  return raw?.trim() || EPHEMERAL_DEV_ACCESS_SECRET;
 }
 
 /**
@@ -94,7 +98,7 @@ export function resolveJwtRefreshSecret(configService?: ConfigService): string {
     return raw.trim();
   }
 
-  return raw?.trim() || 'dev-local-ephemeral-refresh-secret-not-for-prod!';
+  return raw?.trim() || EPHEMERAL_DEV_REFRESH_SECRET;
 }
 
 /**

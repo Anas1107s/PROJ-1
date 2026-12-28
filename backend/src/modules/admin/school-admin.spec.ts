@@ -39,7 +39,6 @@ describe('School/College Administrator Role & Workspace', () => {
       { id: 't1', institutionId: instA, email: 't1@alpha.edu', displayName: 'Teacher 1', isActive: false, approvalStatus: 'PENDING', isMessagingRestricted: false },
       { id: 's1', institutionId: instA, email: 's1@alpha.edu', displayName: 'Student 1', isActive: true, approvalStatus: 'APPROVED', isMessagingRestricted: false },
       { id: 'p1', institutionId: instA, email: 'p1@alpha.edu', displayName: 'Parent 1', isActive: true, approvalStatus: 'APPROVED', isMessagingRestricted: false },
-      { id: 'sa1', institutionId: instA, email: 'sa@platform.edu', displayName: 'Super Admin', isActive: true, approvalStatus: 'APPROVED', isMessagingRestricted: false },
       { id: 'u-b', institutionId: instB, email: 's@beta.edu', displayName: 'Beta Student', isActive: true, approvalStatus: 'APPROVED', isMessagingRestricted: false },
     ];
     const userRoles: any[] = [
@@ -47,7 +46,6 @@ describe('School/College Administrator Role & Workspace', () => {
       { userId: 't1', institutionId: instA, roleName: RoleName.TEACHER },
       { userId: 's1', institutionId: instA, roleName: RoleName.STUDENT },
       { userId: 'p1', institutionId: instA, roleName: RoleName.GUARDIAN },
-      { userId: 'sa1', institutionId: instA, roleName: RoleName.PLATFORM_SUPER_ADMIN },
     ];
     const courses: any[] = [
       { id: 'c-a1', institutionId: instA, ownerId: 't1', name: 'Math 101', status: ClassStatus.ACTIVE, createdAt: new Date() },
@@ -258,8 +256,7 @@ describe('School/College Administrator Role & Workspace', () => {
     expect(approved.approvalStatus).toBe('APPROVED');
     expect(approved.isActive).toBe(true);
 
-    // Block removing Super Admin or removing self
-    await expect(service.removeUser(instA, adminAId, 'sa1')).rejects.toThrow(ForbiddenException);
+    // Block removing self
     await expect(service.removeUser(instA, adminAId, adminAId)).rejects.toThrow(BadRequestException);
 
     // Cross-institution user update rejected
@@ -327,5 +324,63 @@ describe('School/College Administrator Role & Workspace', () => {
     });
     expect(settings.requireTeacherApproval).toBe(true);
     expect(settings.brandingPrimaryColor).toBe('#1967D2');
+  });
+
+  it('manages institution-scoped financial records and computes dashboard financial summary', async () => {
+    const records: any[] = [];
+    let fSeq = 1;
+    const financialRepo: any = {
+      find: jest.fn(async ({ where }: any) =>
+        records.filter((r) => !where?.institutionId || r.institutionId === where.institutionId),
+      ),
+      findOne: jest.fn(async ({ where }: any) =>
+        records.find((r) => r.id === where.id && r.institutionId === where.institutionId) || null,
+      ),
+      create: jest.fn((d: any) => ({ id: `fin-${fSeq++}`, createdAt: new Date(), ...d })),
+      save: jest.fn(async (obj: any) => {
+        const idx = records.findIndex((r) => r.id === obj.id);
+        if (idx >= 0) records[idx] = obj;
+        else records.push(obj);
+        return obj;
+      }),
+      remove: jest.fn(async (obj: any) => {
+        const idx = records.findIndex((r) => r.id === obj.id);
+        if (idx >= 0) records.splice(idx, 1);
+      }),
+    };
+
+    const { service } = createHarness();
+    (service as any).financialRepo = financialRepo;
+
+    const fee = await service.createFinancialRecord(instA, adminAId, {
+      recordType: 'TUITION_FEE' as any,
+      title: 'Term 1 Tuition - Student 1',
+      amount: 1200,
+      status: 'PAID' as any,
+      userName: 'Student 1',
+    });
+    await service.createFinancialRecord(instA, adminAId, {
+      recordType: 'TUITION_FEE' as any,
+      title: 'Term 2 Tuition - Student 1',
+      amount: 500,
+      status: 'PENDING' as any,
+    });
+    await service.createFinancialRecord(instA, adminAId, {
+      recordType: 'STAFF_PAYROLL' as any,
+      title: 'Teacher Payroll',
+      amount: 800,
+      status: 'PAID' as any,
+    });
+
+    const dash = await service.getExtendedDashboard(instA);
+    expect(dash.financialSummary.totalCollected).toBe(1200);
+    expect(dash.financialSummary.totalPending).toBe(500);
+    expect(dash.financialSummary.totalPayroll).toBe(800);
+    expect(dash.financialSummary.netBalance).toBe(400);
+
+    // Cross-institution access blocked
+    await expect(service.deleteFinancialRecord(instB, 'other-admin', fee.id)).rejects.toThrow(
+      NotFoundException,
+    );
   });
 });

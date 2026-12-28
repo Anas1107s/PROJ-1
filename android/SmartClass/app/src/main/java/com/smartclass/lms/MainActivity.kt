@@ -18,6 +18,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.smartclass.lms.presentation.common.LocalAppStrings
+import com.smartclass.lms.presentation.common.appStringsFor
+import com.smartclass.lms.presentation.common.findLanguageOption
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavType
@@ -33,8 +38,6 @@ import com.smartclass.lms.presentation.theme.LocalScholarisColors
 import com.smartclass.lms.presentation.admin.AdminConsoleScreen
 import com.smartclass.lms.presentation.admin.AdminViewModel
 import com.smartclass.lms.presentation.admin.RolePermissionControlScreen
-import com.smartclass.lms.presentation.superadmin.SuperAdminDashboardScreen
-import com.smartclass.lms.presentation.superadmin.SuperAdminViewModel
 import com.smartclass.lms.presentation.analytics.AnalyticsScreen
 import com.smartclass.lms.presentation.analytics.AnalyticsViewModel
 import com.smartclass.lms.presentation.attendance.AttendanceScreen
@@ -107,6 +110,14 @@ class MainActivity : FragmentActivity() {
                     resources.updateConfiguration(cfg, resources.displayMetrics)
                 }
 
+                val appStrings = remember(uiPrefs.language) { appStringsFor(uiPrefs.language) }
+                val langOption = remember(uiPrefs.language) { findLanguageOption(uiPrefs.language) }
+                val layoutDir = if (langOption.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+                CompositionLocalProvider(
+                    LocalAppStrings provides appStrings,
+                    LocalLayoutDirection provides layoutDir
+                ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -132,6 +143,7 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -172,13 +184,9 @@ fun SmartClassNavHost(
 
     LaunchedEffect(uiPrefs.screenGuardMode, currentRoute) {
         val sensitive = currentRoute != null && (
-            currentRoute.startsWith("login") ||
-                currentRoute.startsWith("register") ||
-                currentRoute.startsWith("forgot_password") ||
-                currentRoute == "settings" ||
+            currentRoute == "settings" ||
                 currentRoute == "admin" ||
                 currentRoute == "admin/permissions" ||
-                currentRoute == "super_admin" ||
                 currentRoute.contains("/exams/")
             )
         val shouldSecure = when (uiPrefs.screenGuardMode) {
@@ -189,8 +197,7 @@ fun SmartClassNavHost(
         onSetScreenGuard(shouldSecure)
     }
 
-    val isSuperAdmin = authState.activeSession?.roles?.contains("PLATFORM_SUPER_ADMIN") == true
-    val authedHomeRoute = if (isSuperAdmin) "super_admin" else "home"
+    val authedHomeRoute = "home"
 
     val startDest = when {
         !uiPrefs.termsAccepted -> "welcome"
@@ -198,7 +205,7 @@ fun SmartClassNavHost(
         else -> "login"
     }
 
-    LaunchedEffect(authState.isLoggedIn, authState.isAddingAccount, uiPrefs.termsAccepted, isSuperAdmin) {
+    LaunchedEffect(authState.isLoggedIn, authState.isAddingAccount, uiPrefs.termsAccepted) {
         if (!uiPrefs.termsAccepted) {
             navController.navigate("welcome") {
                 popUpTo(0) { inclusive = true }
@@ -237,8 +244,8 @@ fun SmartClassNavHost(
                 uiState = authState,
                 onLogin = { e, p, m, expectedRole -> authVm.login(e, p, m, expectedRole) },
                 onGetGoogleSignInIntent = { authVm.getGoogleSignInIntent() },
-                onGoogleSignInResult = { data, slug, role, expectedRole ->
-                    authVm.handleGoogleSignInResult(data, slug, role, expectedRole)
+                onGoogleSignInResult = { act, data, slug, role, expectedRole ->
+                    authVm.handleGoogleSignInResult(act, data, slug, role, expectedRole)
                 },
                 onSendPhoneOtp = { act, phone -> authVm.sendPhoneOtp(act, phone) },
                 onVerifyPhoneOtp = { code, slug, name, role, mfa, expectedRole ->
@@ -249,6 +256,9 @@ fun SmartClassNavHost(
                     authVm.completeFirebaseRegistration(slug, name, role)
                 },
                 onBiometricSuccess = { authVm.onBiometricUnlocked() },
+                onContinueWithoutLogin = { role -> authVm.continueWithoutLogin(role) }, // TEMP TEST PREVIEW
+                currentLanguage = uiPrefs.language,
+                onSelectLanguage = { lang -> profileVm.setLanguage(lang) },
                 onToggleTheme = onToggleTheme,
                 onCancelAddAccount = {
                     authVm.cancelAddAccount()
@@ -289,8 +299,9 @@ fun SmartClassNavHost(
             val session = authState.activeSession ?: return@composable
             val homeVm: HomeViewModel = hiltViewModel()
             val homeState by homeVm.uiState.collectAsState()
-            LaunchedEffect(currentRoute) {
+            LaunchedEffect(currentRoute, session.userId) {
                 if (currentRoute == "home") {
+                    homeVm.setSession(session) // TEMP TEST PREVIEW
                     homeVm.refresh()
                 }
             }
@@ -331,14 +342,20 @@ fun SmartClassNavHost(
                 onSwitchAccount = { uid -> authVm.switchAccount(uid); homeVm.refresh() },
                 onTriggerSync = { homeVm.triggerSync() },
                 onClearFeedback = { homeVm.clearFeedback() },
-                onSignOut = { authVm.logout() }
+                onSignOut = { authVm.logout() },
+                onSelectDashboardRole = { role -> homeVm.selectDashboardRole(role) },
+                onSelectGuardianChild = { cid -> homeVm.selectGuardianChild(cid) },
+                onSearchQueryChange = { q -> homeVm.onSearchQueryChange(q) },
+                onSearchFilterChange = { f -> homeVm.onSearchFilterChange(f) },
+                onClearSearch = { homeVm.clearSearch() },
+                onOpenAssignment = { cid, aid -> navController.navigate("class/$cid/assignment/$aid") }
             )
         }
 
 
         composable("create_class") {
             val session = authState.activeSession
-            val allowed = session?.roles?.any { it in listOf("TEACHER", "CO_TEACHER", "ADMIN", "PLATFORM_SUPER_ADMIN") } == true
+            val allowed = session?.roles?.any { it in listOf("TEACHER", "CO_TEACHER", "ADMIN") } == true
             if (!allowed) {
                 com.smartclass.lms.presentation.common.ErrorStateView(
                     message = "Access denied: Teacher or Administrator permission required to create classes",
@@ -592,7 +609,7 @@ fun SmartClassNavHost(
 
         composable("admin") {
             val roles = authState.activeSession?.roles.orEmpty()
-            if (!roles.contains("ADMIN") && !roles.contains("PLATFORM_SUPER_ADMIN")) {
+            if (!roles.contains("ADMIN")) {
                 com.smartclass.lms.presentation.common.ErrorStateView(
                     message = "Access denied: School Administrator role required",
                     onRetry = { navController.popBackStack() }
@@ -605,7 +622,7 @@ fun SmartClassNavHost(
 
         composable("admin/permissions") {
             val roles = authState.activeSession?.roles.orEmpty()
-            if (!roles.contains("ADMIN") && !roles.contains("PLATFORM_SUPER_ADMIN")) {
+            if (!roles.contains("ADMIN")) {
                 com.smartclass.lms.presentation.common.ErrorStateView(
                     message = "Access denied: School Administrator role required",
                     onRetry = { navController.popBackStack() }
@@ -618,7 +635,7 @@ fun SmartClassNavHost(
 
         composable("parent_portal") {
             val roles = authState.activeSession?.roles.orEmpty()
-            if (!roles.contains("GUARDIAN") && !roles.contains("ADMIN") && !roles.contains("PLATFORM_SUPER_ADMIN")) {
+            if (!roles.contains("GUARDIAN") && !roles.contains("ADMIN")) {
                 com.smartclass.lms.presentation.common.ErrorStateView(
                     message = "Access denied: Parent/Guardian role required",
                     onRetry = { navController.popBackStack() }
@@ -632,25 +649,6 @@ fun SmartClassNavHost(
                 )
             }
         }
-
-        composable("super_admin") {
-            val session = authState.activeSession ?: return@composable
-            if (!session.roles.contains("PLATFORM_SUPER_ADMIN")) {
-                com.smartclass.lms.presentation.common.ErrorStateView(
-                    message = "Access denied: Platform Super Admin role required",
-                    onRetry = { navController.navigate("home") { popUpTo(0) { inclusive = true } } }
-                )
-            } else {
-                val vm: SuperAdminViewModel = hiltViewModel()
-                SuperAdminDashboardScreen(
-                    session = session,
-                    viewModel = vm,
-                    onToggleTheme = onToggleTheme,
-                    onSignOut = { authVm.logout() }
-                )
-            }
-        }
-
 
         composable("settings") {
             ProfileSettingsScreen(

@@ -47,3 +47,5 @@ export * from './timetable-slot.entity';
 export * from './rbac.entity';
 export * from './platform-setting.entity';
 export * from './school-admin.entity';
+export * from './email-otp-challenge.entity';
+export * from './financial-record.entity';

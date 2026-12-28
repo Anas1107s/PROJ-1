@@ -9,48 +9,25 @@ $BackendDir = Join-Path $Root "backend"
 $ApkPath = Join-Path $Root "android\SmartClass\app\build\outputs\apk\debug\app-debug.apk"
 $Adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
 
-Write-Host "=== SmartClass Mobile Test Launcher ===" -ForegroundColor Cyan
+Write-Host "=== SmartClass Mobile Test Launcher (Cloud Firestore Edition - No Docker) ===" -ForegroundColor Cyan
 
-# 1. Start PostgreSQL via Docker if Docker Desktop is available, else verify port 5432
-$dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
-$pgUp = $false
-try {
-    $tcp = New-Object System.Net.Sockets.TcpClient
-    $tcp.Connect("127.0.0.1", 5432)
-    $tcp.Close()
-    $pgUp = $true
-} catch {
-    $pgUp = $false
+# 1. Verify .env and Cloud Firestore credentials
+$EnvFile = Join-Path $BackendDir ".env"
+if (-not (Test-Path $EnvFile)) {
+    Write-Error "Missing backend\.env. Copy backend\.env.example to backend\.env and configure Firebase."
+}
+$ServiceAccount = Join-Path $BackendDir "firebase-service-account.json"
+$HasB64 = Select-String -Path $EnvFile -Pattern "^FIREBASE_SERVICE_ACCOUNT_BASE64=.+" -Quiet
+$HasEmulator = Select-String -Path $EnvFile -Pattern "^FIRESTORE_EMULATOR_HOST=.+" -Quiet
+if (-not (Test-Path $ServiceAccount) -and -not $HasB64 -and -not $HasEmulator) {
+    Write-Warning "Cloud Firestore credentials not found yet. Place firebase-service-account.json in backend\ or set FIREBASE_SERVICE_ACCOUNT_BASE64 in backend\.env."
+} else {
+    Write-Host "[OK] Cloud Firestore configuration detected (no Docker/PostgreSQL required)" -ForegroundColor Green
 }
 
-if (-not $pgUp) {
-    if ($dockerCmd) {
-        Write-Host "Starting PostgreSQL via Docker Compose..." -ForegroundColor Yellow
-        Push-Location $Root
-        docker compose up -d postgres
-        Pop-Location
-        Write-Host "Waiting for PostgreSQL on localhost:5432..."
-        for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Seconds 2
-            try {
-                $t = New-Object System.Net.Sockets.TcpClient
-                $t.Connect("127.0.0.1", 5432)
-                $t.Close()
-                $pgUp = $true
-                break
-            } catch {}
-        }
-    }
-}
-
-if (-not $pgUp) {
-    Write-Error "PostgreSQL is NOT running on localhost:5432. Start Docker Desktop or PostgreSQL 16 first (see docs/SETUP_GUIDE.md)."
-}
-Write-Host "[OK] PostgreSQL reachable on localhost:5432" -ForegroundColor Green
-
-# 2. Optional Demo Seed
+# 2. Optional Demo Seed into Cloud Firestore
 if ($Seed) {
-    Write-Host "Seeding demo institution, users, and sample course (DEMO101)..." -ForegroundColor Yellow
+    Write-Host "Seeding demo institution, users, and sample course (DEMO101) into Cloud Firestore..." -ForegroundColor Yellow
     Push-Location $BackendDir
     npx ts-node src/database/seed.ts
     Pop-Location

@@ -18,15 +18,9 @@ export interface PermissionDefinition {
 
 export const SYSTEM_ROLE_DEFINITIONS: RoleDefinition[] = [
   {
-    code: RoleName.PLATFORM_SUPER_ADMIN,
-    displayName: 'Platform Super Admin',
-    description: 'Platform-wide governance across all schools/institutions, global RBAC policy, and tenant provisioning.',
-    scopeLevel: PermissionScope.PLATFORM,
-  },
-  {
     code: RoleName.ADMIN,
     displayName: 'School/College Administrator',
-    description: 'Manages users, departments, classes, reports, and role permission overrides within their own institution.',
+    description: 'Manages users, departments, classes, financial records, reports, and role permission overrides within their own institution.',
     scopeLevel: PermissionScope.INSTITUTION,
   },
   {
@@ -153,15 +147,10 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { code: 'security.firestore.recovery', category: PermissionCategory.SECURITY_PRIVACY, description: 'Trigger Cloud Firestore backup and disaster recovery restore', scopeLevel: PermissionScope.INSTITUTION, isSensitive: true },
   { code: 'permissions.manage', category: PermissionCategory.SECURITY_PRIVACY, description: 'View and customize role permissions within authorized scope', scopeLevel: PermissionScope.INSTITUTION, isSensitive: true },
 
-  // 13. Institution Settings & Platform Super Admin Governance
+  // 13. Institution Settings
   { code: 'institutions.view', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'View institution details and configuration', scopeLevel: PermissionScope.INSTITUTION },
-  { code: 'institutions.create', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'Provision new schools/colleges across the platform', scopeLevel: PermissionScope.PLATFORM, isSensitive: true },
   { code: 'institutions.edit', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'Update institution profile, domain, and status', scopeLevel: PermissionScope.INSTITUTION, isSensitive: true },
-  { code: 'institutions.settings.manage', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'Manage institutional academic & security policies', scopeLevel: PermissionScope.INSTITUTION, isSensitive: true },
-  { code: 'platform.dashboard.view', category: PermissionCategory.REPORTS_ANALYTICS, description: 'View cross-platform telemetry, user metrics, and recent activities', scopeLevel: PermissionScope.PLATFORM, isSensitive: true },
-  { code: 'platform.users.manage', category: PermissionCategory.USER_MANAGEMENT, description: 'Manage school administrators, super admins, and security alerts across the platform', scopeLevel: PermissionScope.PLATFORM, isSensitive: true },
-  { code: 'platform.settings.manage', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'Configure global platform, registration, security, notification, and subscription settings', scopeLevel: PermissionScope.PLATFORM, isSensitive: true },
-  { code: 'platform.audit.view', category: PermissionCategory.SECURITY_PRIVACY, description: 'View platform-wide immutable audit logs across all institutions', scopeLevel: PermissionScope.PLATFORM, isSensitive: true },
+  { code: 'institutions.settings.manage', category: PermissionCategory.INSTITUTION_SETTINGS, description: 'Manage institutional academic, financial, & security policies', scopeLevel: PermissionScope.INSTITUTION, isSensitive: true },
 ];
 
 const ALL_CODES = PERMISSION_CATALOG.map((p) => p.code);
@@ -215,9 +204,7 @@ const TEACHER_PERMISSIONS: string[] = [
   'institutions.view',
 ];
 
-const ADMIN_PERMISSIONS: string[] = ALL_CODES.filter(
-  (c) => c !== 'institutions.create' && !c.startsWith('platform.'),
-);
+const ADMIN_PERMISSIONS: string[] = [...ALL_CODES];
 
 const STUDENT_PERMISSIONS: string[] = [
   'classrooms.view',
@@ -270,7 +257,6 @@ const GUARDIAN_PERMISSIONS: string[] = [
 ];
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
-  [RoleName.PLATFORM_SUPER_ADMIN]: ALL_CODES,
   [RoleName.ADMIN]: ADMIN_PERMISSIONS,
   [RoleName.TEACHER]: TEACHER_PERMISSIONS,
   [RoleName.CO_TEACHER]: TEACHER_PERMISSIONS.filter((c) => c !== 'classrooms.delete'),

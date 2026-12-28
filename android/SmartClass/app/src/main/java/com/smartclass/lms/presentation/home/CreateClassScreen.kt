@@ -96,11 +96,7 @@ fun CreateClassScreen(
                         modifier = Modifier.padding(end = 6.dp)
                     ) {
                         if (isCreating) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onSecondary
-                            )
+                            Text("Creating...")
                         } else {
                             Text("Create")
                         }

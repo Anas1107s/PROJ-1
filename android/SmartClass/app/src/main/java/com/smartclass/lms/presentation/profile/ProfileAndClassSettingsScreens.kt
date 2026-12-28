@@ -40,9 +40,13 @@ import com.smartclass.lms.data.local.UserUiPreferences
 import com.smartclass.lms.data.repository.AuthRepository
 import com.smartclass.lms.presentation.classdetail.ClassDetailViewModel
 import com.smartclass.lms.presentation.auth.LegalInfoDialog
+import com.smartclass.lms.presentation.common.LanguagePickerDialog
+import com.smartclass.lms.presentation.common.LocalAppStrings
+import com.smartclass.lms.presentation.common.SUPPORTED_APP_LANGUAGES
 import com.smartclass.lms.presentation.common.ScholarisAvatar
 import com.smartclass.lms.presentation.common.ScholarisCard
 import com.smartclass.lms.presentation.common.StatusChip
+import com.smartclass.lms.presentation.common.findLanguageOption
 import com.smartclass.lms.presentation.theme.AdaptiveContentBox
 import com.smartclass.lms.util.SecurityIntegrityChecker
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -356,7 +360,10 @@ fun ProfileSettingsScreen(
                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text("Accessibility & Language", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    val sLang = LocalAppStrings.current
+                    val activeLang = findLanguageOption(uiPrefs.language)
+                    var showLangDialog by remember { mutableStateOf(false) }
+                    Text(sLang.accessibilityLanguage, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,16 +381,46 @@ fun ProfileSettingsScreen(
                     SettingSwitchRow("High Contrast Mode", uiPrefs.highContrast) {
                         viewModel.setHighContrast(it)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = uiPrefs.language == "en",
-                            onClick = { viewModel.setLanguage("en") },
-                            label = { Text("English") }
-                        )
-                        FilterChip(
-                            selected = uiPrefs.language == "ta",
-                            onClick = { viewModel.setLanguage("ta") },
-                            label = { Text("தமிழ் (Tamil)") }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showLangDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Language, null, tint = MaterialTheme.colorScheme.primary)
+                                Column {
+                                    Text(sLang.languageLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "${activeLang.nativeName} · ${activeLang.englishName} (${SUPPORTED_APP_LANGUAGES.size} languages)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (showLangDialog) {
+                        LanguagePickerDialog(
+                            currentLanguageCode = uiPrefs.language,
+                            onSelectLanguage = { code ->
+                                viewModel.setLanguage(code)
+                                showLangDialog = false
+                            },
+                            onDismiss = { showLangDialog = false }
                         )
                     }
                 }
@@ -630,12 +667,6 @@ fun ProfileSettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (isDeletingAccount) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Spacer(Modifier.width(8.dp))
                             Text("Deleting Account...")
                         } else {
                             Icon(Icons.Default.DeleteOutline, null, Modifier.size(18.dp))

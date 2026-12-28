@@ -23,6 +23,7 @@ import { AuditEvent } from '../../database/entities/audit-event.entity';
 import { PlatformSetting } from '../../database/entities/platform-setting.entity';
 import { Notification } from '../../database/entities/notification.entity';
 import { SchoolAnnouncement, Subject } from '../../database/entities/school-admin.entity';
+import { FinancialRecord } from '../../database/entities/financial-record.entity';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { SchoolAdminWorkspaceService } from './school-admin.service';
@@ -54,6 +55,7 @@ import { SchoolAdminWorkspaceService } from './school-admin.service';
       Notification,
       Subject,
       SchoolAnnouncement,
+      FinancialRecord,
     ]),
   ],
   controllers: [AdminController],

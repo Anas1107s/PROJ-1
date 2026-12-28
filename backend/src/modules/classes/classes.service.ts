@@ -24,6 +24,13 @@ import { AuthUser } from '../../common/decorators/current-user.decorator';
 import { AuditService } from '../audit/audit.service';
 import { FirestoreDatasetService } from '../../common/firebase/firestore-dataset.service';
 import { RbacService } from '../rbac/rbac.service';
+import {
+  decryptClassCode,
+  encryptClassCode,
+  generateClassCode12,
+  hashClassCode,
+  normalizeClassCode,
+} from '../../common/config/class-code.util';
 import { CreateClassDto, StudentDirectMessageDto, TeacherDirectMessageDto, UpdateClassDto } from './dto/classes.dto';
 
 @Injectable()
@@ -49,24 +56,38 @@ export class ClassesService {
     @Optional() private readonly rbacService?: RbacService,
   ) {}
 
-  private generateClassCode(): string {
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const bytes = crypto.randomBytes(7);
-    let code = '';
-    for (let i = 0; i < 7; i++) {
-      code += alphabet[bytes[i] % alphabet.length];
+  private async generateUniqueClassCode(): Promise<{ code: string; hash: string }> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const code = generateClassCode12();
+      const hash = hashClassCode(code);
+      const byHash = await this.courseRepo.findOne({ where: { classCodeHash: hash } });
+      if (byHash) continue;
+      const byLegacy = await this.courseRepo.findOne({ where: { classCode: code } });
+      if (byLegacy) continue;
+      return { code, hash };
     }
-    return code;
+    throw new BadRequestException('Unable to generate a unique class code. Please retry.');
+  }
+
+  private sanitizeCourseForRole(course: Course, exposeCode: boolean) {
+    const { classCodeHash: _h, classCodeEncrypted: _e, ...safe } = course as any;
+    const revealed = exposeCode
+      ? decryptClassCode(course.classCodeEncrypted, course.id, course.classCode)
+      : undefined;
+    return {
+      ...safe,
+      classCode: revealed,
+    };
   }
 
   async createClass(user: AuthUser, dto: CreateClassDto) {
-    let classCode = this.generateClassCode();
-    while (await this.courseRepo.findOne({ where: { classCode } })) {
-      classCode = this.generateClassCode();
-    }
+    const { code: plainCode, hash: classCodeHash } = await this.generateUniqueClassCode();
+    const courseId = crypto.randomUUID();
+    const classCodeEncrypted = encryptClassCode(plainCode, courseId);
 
     const { course, enrollment } = await this.dataSource.transaction(async (manager) => {
       const c = manager.create(Course, {
+        id: courseId,
         institutionId: user.institutionId,
         ownerId: user.id,
         name: dto.name.trim(),
@@ -78,7 +99,10 @@ export class ClassesService {
         termId: dto.termId ?? null,
         meetingLink: dto.meetingLink ?? null,
         prerequisiteCourseIds: dto.prerequisiteCourseIds ?? [],
-        classCode,
+        // Protect class code at rest: store HMAC-SHA256 hash + AES-256-GCM ciphertext only
+        classCode: null,
+        classCodeHash,
+        classCodeEncrypted,
         codeEnabled: true,
         status: ClassStatus.ACTIVE,
       });
@@ -107,7 +131,7 @@ export class ClassesService {
       details: { name: course.name },
     });
 
-    return course;
+    return this.sanitizeCourseForRole(course, true);
   }
 
   async listMyClasses(user: AuthUser, status?: ClassStatus) {
@@ -135,13 +159,19 @@ export class ClassesService {
       rows.forEach((r) => countMap.set(r.courseId, Number(r.cnt)));
     }
 
-    return filtered.map((e) => ({
-      ...e.course,
-      myRole: e.role,
-      isMuted: e.isMuted,
-      ownerName: e.course.owner?.displayName,
-      studentCount: countMap.get(e.courseId) ?? 0,
-    }));
+    return filtered.map((e) => {
+      const canSeeCode =
+        user.roles.includes(RoleName.ADMIN) ||
+        e.role === EnrollmentRole.TEACHER ||
+        e.role === EnrollmentRole.CO_TEACHER;
+      return {
+        ...this.sanitizeCourseForRole(e.course, canSeeCode),
+        myRole: e.role,
+        isMuted: e.isMuted,
+        ownerName: e.course.owner?.displayName,
+        studentCount: countMap.get(e.courseId) ?? 0,
+      };
+    });
   }
 
   async getClassDetail(courseId: string, user: AuthUser) {
@@ -165,9 +195,8 @@ export class ClassesService {
       !isTeacherOrAdmin && course.settings?.classroomPermissions?.liveClassParticipation === false;
 
     return {
-      ...course,
+      ...this.sanitizeCourseForRole(course, isTeacherOrAdmin),
       meetingLink: liveClassBlockedForStudent ? null : course.meetingLink,
-      classCode: isTeacherOrAdmin ? course.classCode : undefined,
       myRole: enrollment?.role ?? null,
       ownerName: course.owner?.displayName,
     };
@@ -320,11 +349,10 @@ export class ClassesService {
       throw new ForbiddenException('Only the primary teacher can reset the class code');
     }
 
-    let nextCode = this.generateClassCode();
-    while (await this.courseRepo.findOne({ where: { classCode: nextCode } })) {
-      nextCode = this.generateClassCode();
-    }
-    course.classCode = nextCode;
+    const { code: nextCode, hash: nextHash } = await this.generateUniqueClassCode();
+    course.classCode = null;
+    course.classCodeHash = nextHash;
+    course.classCodeEncrypted = encryptClassCode(nextCode, course.id);
     await this.courseRepo.save(course);
 
     await this.auditService.log({
@@ -335,14 +363,21 @@ export class ClassesService {
       resourceId: courseId,
     });
 
-    return { classCode: course.classCode };
+    return { classCode: nextCode };
   }
 
   async joinByCode(user: AuthUser, rawCode: string) {
-    const code = rawCode.trim().toUpperCase();
-    const course = await this.courseRepo.findOne({
-      where: { classCode: code, status: ClassStatus.ACTIVE },
+    const code = normalizeClassCode(rawCode);
+    const codeHash = hashClassCode(code);
+    let course = await this.courseRepo.findOne({
+      where: { classCodeHash: codeHash, status: ClassStatus.ACTIVE },
     });
+    if (!course) {
+      // Legacy fallback for pre-migration courses stored with plaintext classCode
+      course = await this.courseRepo.findOne({
+        where: { classCode: code, status: ClassStatus.ACTIVE },
+      });
+    }
     if (!course) {
       await this.auditService.log({
         institutionId: user.institutionId,
@@ -621,6 +656,8 @@ export class ClassesService {
         upcomingClasses: [],
         attendanceOverview: { sessionsCount: 0, recordsCount: 0, attendanceRatePercent: 100 },
         studentPerformanceOverview: { gradedCount: 0, averagePercent: 0 },
+        assignmentCompletion: [],
+        studentDetails: [],
         recentActivity: [],
       };
     }
@@ -710,6 +747,124 @@ export class ClassesService {
         ) / 10
       : 0;
 
+    const courseMap = new Map(teachingClasses.map((c) => [c.id, c]));
+
+    // Per-assignment completion breakdown across this teacher's classes only
+    const allClassAssignments =
+      typeof this.assignmentRepo.find === 'function'
+        ? await this.assignmentRepo.find({
+            where: { courseId: In(courseIds), status: AssignmentStatus.PUBLISHED },
+            order: { dueAt: 'ASC' },
+          }).catch(() => [])
+        : [];
+    const allClassSubs =
+      typeof this.submissionRepo.find === 'function' && allClassAssignments.length > 0
+        ? await this.submissionRepo.find({
+            where: { assignmentId: In(allClassAssignments.map((a) => a.id)) },
+            relations: { assignment: true, grade: true },
+          }).catch(() => [])
+        : [];
+
+    const studentsByCourse = new Map<string, Set<string>>();
+    for (const en of studentEnrollments) {
+      const set = studentsByCourse.get(en.courseId) || new Set<string>();
+      set.add(en.userId);
+      studentsByCourse.set(en.courseId, set);
+    }
+
+    const doneStatuses = new Set<SubmissionStatus>([
+      SubmissionStatus.SUBMITTED,
+      SubmissionStatus.TO_REVIEW,
+      SubmissionStatus.GRADED,
+      SubmissionStatus.RETURNED,
+      SubmissionStatus.RESUBMITTED,
+    ]);
+
+    const assignmentCompletion = allClassAssignments.map((asg) => {
+      const totalStudents = studentsByCourse.get(asg.courseId)?.size ?? 0;
+      const subs = allClassSubs.filter((s) => s.assignmentId === asg.id);
+      const submittedCount = subs.filter((s) => doneStatuses.has(s.status)).length;
+      const gradedCount = subs.filter(
+        (s) => s.status === SubmissionStatus.GRADED || s.status === SubmissionStatus.RETURNED,
+      ).length;
+      const missingCount = subs.filter((s) => s.status === SubmissionStatus.MISSING).length;
+      const pendingCount = Math.max(0, totalStudents - submittedCount);
+      const completionRatePercent = totalStudents > 0
+        ? Math.round((submittedCount / totalStudents) * 1000) / 10
+        : 0;
+      return {
+        assignmentId: asg.id,
+        courseId: asg.courseId,
+        courseName: courseMap.get(asg.courseId)?.name || 'Class',
+        title: asg.title,
+        dueAt: asg.dueAt,
+        totalStudents,
+        submittedCount,
+        gradedCount,
+        pendingCount,
+        missingCount,
+        completionRatePercent,
+      };
+    });
+
+    // Enrolled student details strictly within THIS teacher's classes (never unrelated students)
+    const studentIds = Array.from(new Set(studentEnrollments.map((e) => e.userId)));
+    const studentUsers =
+      studentIds.length > 0 && typeof this.userRepo?.find === 'function'
+        ? await this.userRepo.find({
+            where: { id: In(studentIds), institutionId: user.institutionId },
+            select: { id: true, displayName: true, email: true },
+          }).catch(() => [])
+        : [];
+    const studentUserMap = new Map(studentUsers.map((u) => [u.id, u]));
+
+    const studentDetails = studentIds.map((sid) => {
+      const u = studentUserMap.get(sid);
+      const myEnrolls = studentEnrollments.filter((e) => e.userId === sid);
+      const myCourseIds = myEnrolls.map((e) => e.courseId);
+      const myCourseNames = myCourseIds.map((cid) => courseMap.get(cid)?.name || 'Class');
+      const totalAssignments = allClassAssignments.filter((a) => myCourseIds.includes(a.courseId)).length;
+      const mySubs = allClassSubs.filter((s) => s.studentId === sid);
+      const completedAssignments = mySubs.filter((s) => doneStatuses.has(s.status)).length;
+      const missingAssignments = mySubs.filter((s) => s.status === SubmissionStatus.MISSING).length;
+      const completionRatePercent = totalAssignments > 0
+        ? Math.round((completedAssignments / totalAssignments) * 1000) / 10
+        : 0;
+
+      const myAtt = attRecords.filter((r) => r.studentId === sid);
+      const myPresent = myAtt.filter(
+        (r) => r.status === AttendanceStatus.PRESENT || r.status === AttendanceStatus.LATE,
+      ).length;
+      const studentAttPct = myAtt.length ? Math.round((myPresent / myAtt.length) * 1000) / 10 : 100;
+
+      const myScored = mySubs.filter(
+        (s) => s.grade?.earnedPoints != null && s.assignment?.points && Number(s.assignment.points) > 0,
+      );
+      const avgPct = myScored.length
+        ? Math.round(
+            (myScored.reduce(
+              (sum, s) => sum + (Number(s.grade!.earnedPoints) / Number(s.assignment!.points)) * 100,
+              0,
+            ) /
+              myScored.length) *
+              10,
+          ) / 10
+        : 0;
+
+      return {
+        studentId: sid,
+        displayName: u?.displayName || 'Student',
+        email: u?.email || '',
+        courseNames: myCourseNames,
+        totalAssignments,
+        completedAssignments,
+        missingAssignments,
+        completionRatePercent,
+        attendanceRatePercent: studentAttPct,
+        averageScorePercent: avgPct,
+      };
+    });
+
     return {
       classes: teachingClasses,
       totalAssignedStudents,
@@ -743,6 +898,8 @@ export class ClassesService {
         gradedCount: gradedSubs.length,
         averagePercent,
       },
+      assignmentCompletion,
+      studentDetails,
       recentActivity,
     };
   }

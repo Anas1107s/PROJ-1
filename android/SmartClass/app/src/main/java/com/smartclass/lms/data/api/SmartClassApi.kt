@@ -409,6 +409,20 @@ interface SmartClassApi {
     @GET("search")
     suspend fun search(@Query("q") query: String, @Query("type") type: String? = null): SearchResponseDto
 
+    @GET("search/teacher")
+    suspend fun teacherSearch(
+        @Query("q") query: String,
+        @Query("type") type: String = "all",
+        @Query("limit") limit: Int = 12
+    ): TeacherSearchResponseDto
+
+    @GET("search/admin")
+    suspend fun adminSearch(
+        @Query("q") query: String,
+        @Query("type") type: String = "all",
+        @Query("limit") limit: Int = 12
+    ): AdminSearchResponseDto
+
     @Multipart
     @POST("files/upload")
     suspend fun uploadFile(@Part file: MultipartBody.Part): FileUploadDto
@@ -523,6 +537,25 @@ interface SmartClassApi {
     @GET("admin/reports")
     suspend fun getAdminReports(): AdminReportsDto
 
+    @GET("admin/financials")
+    suspend fun listAdminFinancials(
+        @Query("recordType") recordType: String? = null,
+        @Query("status") status: String? = null,
+        @Query("partyGroup") partyGroup: String? = null
+    ): AdminFinancialsResponseDto
+
+    @POST("admin/financials")
+    suspend fun createAdminFinancial(@Body body: CreateFinancialRecordRequest): FinancialRecordDto
+
+    @PATCH("admin/financials/{id}")
+    suspend fun updateAdminFinancial(
+        @Path("id") id: String,
+        @Body body: UpdateFinancialRecordRequest
+    ): FinancialRecordDto
+
+    @DELETE("admin/financials/{id}")
+    suspend fun deleteAdminFinancial(@Path("id") id: String): JsonElement
+
     @GET("admin/settings")
     suspend fun getAdminInstitutionSettings(): AdminInstitutionSettingsDto
 
@@ -632,95 +665,4 @@ interface SmartClassApi {
         @Path("aid") aid: String,
         @Body body: GrantExtensionRequest
     ): Map<String, String>
-
-    // Platform Super Admin
-    @GET("super-admin/dashboard")
-    suspend fun getSuperAdminDashboard(): SuperAdminDashboardDto
-
-    @GET("super-admin/institutions")
-    suspend fun listSuperAdminInstitutions(
-        @Query("search") search: String? = null,
-        @Query("status") status: String? = null,
-        @Query("plan") plan: String? = null
-    ): PlatformInstitutionsListDto
-
-    @POST("super-admin/institutions")
-    suspend fun createSuperAdminInstitution(@Body body: CreatePlatformInstitutionRequest): JsonElement
-
-    @GET("super-admin/institutions/{id}")
-    suspend fun getSuperAdminInstitutionDetail(@Path("id") id: String): PlatformInstitutionDetailDto
-
-    @PATCH("super-admin/institutions/{id}")
-    suspend fun updateSuperAdminInstitution(
-        @Path("id") id: String,
-        @Body body: UpdatePlatformInstitutionRequest
-    ): PlatformInstitutionDto
-
-    @POST("super-admin/institutions/{id}/approve")
-    suspend fun approveSuperAdminInstitution(@Path("id") id: String): PlatformInstitutionDto
-
-    @POST("super-admin/institutions/{id}/reject")
-    suspend fun rejectSuperAdminInstitution(
-        @Path("id") id: String,
-        @Body body: InstitutionReasonRequest
-    ): PlatformInstitutionDto
-
-    @PATCH("super-admin/institutions/{id}/activate")
-    suspend fun activateSuperAdminInstitution(@Path("id") id: String): PlatformInstitutionDto
-
-    @PATCH("super-admin/institutions/{id}/suspend")
-    suspend fun suspendSuperAdminInstitution(
-        @Path("id") id: String,
-        @Body body: InstitutionReasonRequest
-    ): PlatformInstitutionDto
-
-    @PATCH("super-admin/institutions/{id}/deactivate")
-    suspend fun deactivateSuperAdminInstitution(
-        @Path("id") id: String,
-        @Body body: InstitutionReasonRequest
-    ): PlatformInstitutionDto
-
-    @POST("super-admin/institutions/{id}/admins")
-    suspend fun provisionInstitutionAdmin(
-        @Path("id") id: String,
-        @Body body: ProvisionAdminRequest
-    ): JsonElement
-
-    @DELETE("super-admin/institutions/{id}/admins/{userId}")
-    suspend fun revokeInstitutionAdmin(
-        @Path("id") id: String,
-        @Path("userId") userId: String
-    ): JsonElement
-
-    @GET("super-admin/users")
-    suspend fun listSuperAdminUsers(
-        @Query("search") search: String? = null,
-        @Query("role") role: String? = null,
-        @Query("status") status: String? = null
-    ): PlatformUsersResponseDto
-
-    @POST("super-admin/users/super-admins")
-    suspend fun createSuperAdminAccount(@Body body: CreateSuperAdminRequest): PlatformUserDto
-
-    @PATCH("super-admin/users/{id}/suspend")
-    suspend fun suspendPlatformUser(@Path("id") id: String): JsonElement
-
-    @PATCH("super-admin/users/{id}/activate")
-    suspend fun activatePlatformUser(@Path("id") id: String): JsonElement
-
-    @GET("super-admin/security-issues")
-    suspend fun getPlatformSecurityIssues(): PlatformSecurityIssuesDto
-
-    @GET("super-admin/settings")
-    suspend fun getPlatformSettings(): PlatformSettingsDto
-
-    @PATCH("super-admin/settings")
-    suspend fun updatePlatformSettings(@Body body: UpdatePlatformSettingsRequest): PlatformSettingsDto
-
-    @GET("super-admin/audit-logs")
-    suspend fun listPlatformAuditLogs(
-        @Query("eventType") eventType: String? = null,
-        @Query("search") search: String? = null,
-        @Query("limit") limit: Int = 80
-    ): PlatformAuditLogsResponseDto
 }

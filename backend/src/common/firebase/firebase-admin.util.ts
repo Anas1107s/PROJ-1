@@ -33,6 +33,16 @@ export function ensureFirebaseAdmin(configService: ConfigService, logger?: Logge
         return true;
       }
     }
+
+    const emulatorHost = configService.get<string>('FIRESTORE_EMULATOR_HOST') || process.env.FIRESTORE_EMULATOR_HOST;
+    if (emulatorHost && emulatorHost.trim().length > 0) {
+      const projectId =
+        configService.get<string>('FIREBASE_PROJECT_ID') ||
+        process.env.FIREBASE_PROJECT_ID ||
+        'smartclass-local';
+      initializeApp({ projectId });
+      return true;
+    }
   } catch (err) {
     logger?.warn(
       `Failed to initialize Firebase Admin SDK: ${err instanceof Error ? err.message : String(err)}`,

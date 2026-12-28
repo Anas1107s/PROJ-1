@@ -1,4 +1,4 @@
-import { ConflictException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { ConflictException, BadRequestException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { AuthService } from '../modules/auth/auth.service';
 import { SubmissionsService } from '../modules/submissions/submissions.service';
 import { TimetableService } from '../modules/timetable/timetable.service';
@@ -11,6 +11,7 @@ import { UsersService } from '../modules/users/users.service';
 import { SecureChannelService } from './secure-channel.service';
 import { InputSanitizationMiddleware } from './input-sanitization.middleware';
 import { GradingService } from '../modules/grading/grading.service';
+import { IntegrationsService } from '../modules/integrations/integrations.service';
 import * as firebaseAdminUtil from '../common/firebase/firebase-admin.util';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -537,7 +538,7 @@ describe('Security Hardening, Offline Conflict & Academic Timetable', () => {
     expect(auditLog).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'CLASS_ABUSE_REPORTED' }));
   });
 
-  it('encrypts media with per-file AES-256-GCM DEK in Cloud Firestore chunks and encrypted vault fallback', async () => {
+  it('encrypts media with per-file AES-256-GCM DEK exclusively in Cloud Firestore chunks (no local disk storage)', async () => {
     // 1. Mock Cloud Firestore document & chunks store in memory
     const docs = new Map<string, any>();
     const makeDocRef = (docPath: string): any => ({
@@ -573,7 +574,7 @@ describe('Security Hardening, Offline Conflict & Academic Timetable', () => {
     };
     const spy = jest.spyOn(firebaseAdminUtil, 'getFirestoreClient').mockReturnValue(fakeFirestore);
 
-    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-vault-'));
+    const nonexistentLocalDir = path.join(os.tmpdir(), `sc-no-local-${Date.now()}`);
     const savedObjects = new Map<string, any>();
     const fileRepo: any = {
       create: jest.fn((x) => ({ ...x })),
@@ -582,11 +583,10 @@ describe('Security Hardening, Offline Conflict & Academic Timetable', () => {
     };
     const cfg: any = {
       get: (k: string, d?: any) => {
-        if (k === 'LOCAL_PRIVATE_STORAGE_DIR') return tmpVault;
+        if (k === 'LOCAL_PRIVATE_STORAGE_DIR') return nonexistentLocalDir;
         if (k === 'FILE_ENCRYPTION_KEY') return 'independent-file-kek-32-bytes-secret!';
         if (k === 'JWT_ACCESS_SECRET') return 'different-jwt-secret-32-bytes-key!';
         if (k === 'FIRESTORE_MEDIA_ENABLED') return 'true';
-        if (k === 'FIRESTORE_MEDIA_MAX_BYTES') return 2 * 1024 * 1024;
         if (k === 'NODE_ENV') return 'production';
         return d;
       },
@@ -599,6 +599,7 @@ describe('Security Hardening, Offline Conflict & Academic Timetable', () => {
         fileRepo,
         {} as any, {} as any, {} as any, {} as any,
       );
+      expect(fs.existsSync(nonexistentLocalDir)).toBe(false);
       const user: any = { id: 't1', institutionId: 'inst-1', roles: [RoleName.TEACHER] };
 
       // 2. Upload MP4 video/audio payload -> encrypted into Cloud Firestore chunks
@@ -617,29 +618,115 @@ describe('Security Hardening, Offline Conflict & Academic Timetable', () => {
       expect(metaDoc.encryptionAlgorithm).toBe('AES-256-GCM-ENVELOPE-DEK');
       const chunkDoc = docs.get(`institutions/inst-1/media/${uploaded.id}/chunks/000000`);
       expect(chunkDoc.ciphertextBase64).not.toContain(videoBytes.toString('base64'));
+      expect(fs.existsSync(nonexistentLocalDir)).toBe(false);
 
       // 3. Decrypt & verify SHA-256 integrity on authorized download
       const downloaded = await filesSvc.getAuthorizedFilePayload(uploaded.id, user);
       expect(downloaded.buffer.equals(videoBytes)).toBe(true);
 
-      // 4. Encrypted vault fallback stores zero plaintext bytes on disk when > FIRESTORE_MEDIA_MAX_BYTES
-      spy.mockReturnValue(null);
+      // 4. Chunked uploads also store directly into Cloud Firestore without creating local files
       const imgBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]), Buffer.from('SECRET-PNG-IMAGE-DATA')]);
-      const vaultUploaded = await filesSvc.uploadFile(user, {
-        originalname: 'diagram.png',
-        mimetype: 'image/png',
-        size: imgBytes.length,
-        buffer: imgBytes,
-      } as any);
-      const vaultDb = savedObjects.get(vaultUploaded.id);
-      const vaultRaw = fs.readFileSync(path.resolve(tmpVault, vaultDb.storageKey), 'utf8');
-      expect(vaultRaw).toContain('"format":"SCENC1"');
-      expect(vaultRaw).not.toContain('SECRET-PNG-IMAGE-DATA');
-      const vaultDown = await filesSvc.getAuthorizedFilePayload(vaultUploaded.id, user);
-      expect(vaultDown.buffer.equals(imgBytes)).toBe(true);
+      const init = filesSvc.initChunkedUpload(user, {
+        originalName: 'diagram.png',
+        mimeType: 'image/png',
+        totalSize: imgBytes.length,
+        totalChunks: 2,
+      });
+      filesSvc.uploadMediaChunk(user, init.uploadId, 0, imgBytes.subarray(0, 12));
+      filesSvc.uploadMediaChunk(user, init.uploadId, 1, imgBytes.subarray(12));
+      const chunkedUploaded = await filesSvc.completeChunkedUpload(user, init.uploadId);
+      const chunkedDb = savedObjects.get(chunkedUploaded.id);
+      expect(chunkedDb.storageKey).toBe(`firestore://inst-1/${chunkedUploaded.id}`);
+      expect(fs.existsSync(nonexistentLocalDir)).toBe(false);
+      const chunkedDown = await filesSvc.getAuthorizedFilePayload(chunkedUploaded.id, user);
+      expect(chunkedDown.buffer.equals(imgBytes)).toBe(true);
+
+      // 5. Rejects upload when Firestore is unavailable rather than falling back to local disk
+      spy.mockReturnValue(null);
+      await expect(
+        filesSvc.uploadFile(user, {
+          originalname: 'offline.png',
+          mimetype: 'image/png',
+          size: imgBytes.length,
+          buffer: imgBytes,
+        } as any),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(fs.existsSync(nonexistentLocalDir)).toBe(false);
     } finally {
       spy.mockRestore();
-      fs.rmSync(tmpVault, { recursive: true, force: true });
+      fs.rmSync(nonexistentLocalDir, { recursive: true, force: true });
     }
+  });
+
+  it('encrypts integration_connections.config at rest and stays compatible with legacy plaintext rows', async () => {
+    const storedRows: any[] = [
+      {
+        id: 'legacy-1',
+        institutionId: 'inst-1',
+        serviceName: 'LEGACY_TOOL',
+        authorizedScopes: ['read'],
+        config: { clientId: 'legacy-plain-id' },
+        isActive: true,
+        connectionStatus: 'CONFIGURED',
+      },
+    ];
+    const intRepo: any = {
+      find: jest.fn(async ({ where }: any) =>
+        storedRows.filter((r) => r.institutionId === where.institutionId),
+      ),
+      findOne: jest.fn(async ({ where }: any) =>
+        storedRows.find(
+          (r) => r.institutionId === where.institutionId && r.serviceName === where.serviceName,
+        ) ?? null,
+      ),
+      create: jest.fn((x: any) => ({ id: `int-${storedRows.length + 1}`, ...x })),
+      save: jest.fn(async (x: any) => {
+        const idx = storedRows.findIndex((r) => r.id === x.id);
+        if (idx >= 0) storedRows[idx] = x;
+        else storedRows.push(x);
+        return x;
+      }),
+    };
+    const cfg: any = {
+      get: (k: string, d?: any) => {
+        if (k === 'INTEGRATION_ENCRYPTION_KEY') return 'independent-integration-key-32ch!';
+        if (k === 'NODE_ENV') return 'production';
+        return d;
+      },
+    };
+    const svc = new IntegrationsService(
+      { log: jest.fn().mockResolvedValue({}) } as any,
+      intRepo,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      undefined,
+      cfg,
+    );
+
+    const saved = await svc.configureIntegration(
+      { id: 'admin-1', institutionId: 'inst-1', roles: [RoleName.ADMIN] } as any,
+      {
+        serviceName: 'GOOGLE_MEET',
+        authorizedScopes: ['meetings:write'],
+        config: { clientSecret: 'super-secret-oauth-token', tenantId: 't-99' },
+        isActive: true,
+      },
+    );
+
+    const persisted = storedRows.find((r) => r.serviceName === 'GOOGLE_MEET');
+    expect(persisted.config.__encrypted).toBe('AES-256-GCM');
+    expect(JSON.stringify(persisted.config)).not.toContain('super-secret-oauth-token');
+
+    expect(saved.config).toEqual({ clientSecret: 'super-secret-oauth-token', tenantId: 't-99' });
+    const listed = await svc.listIntegrations('inst-1');
+    expect(listed.find((r) => r.serviceName === 'GOOGLE_MEET')?.config).toEqual({
+      clientSecret: 'super-secret-oauth-token',
+      tenantId: 't-99',
+    });
+    expect(listed.find((r) => r.serviceName === 'LEGACY_TOOL')?.config).toEqual({
+      clientId: 'legacy-plain-id',
+    });
   });
 });

@@ -23,6 +23,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const res = exception.getResponse();
       message = typeof res === 'string' ? res : (res as any).message || exception.message;
     } else if (exception instanceof Error) {
+      const code = (exception as any)?.code;
+      if (code === 8 || /RESOURCE_EXHAUSTED|Quota exceeded/i.test(exception.message)) {
+        status = HttpStatus.SERVICE_UNAVAILABLE;
+        message = 'Database quota exceeded (Cloud Firestore free tier limit reached). It resets daily at midnight Pacific Time, or upgrade Firebase to Blaze.';
+      }
       this.logger.error(
         `Unhandled error on ${request.method} ${request.url}: ${exception.message}`,
         exception.stack,

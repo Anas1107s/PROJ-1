@@ -85,15 +85,6 @@ export class AdminService {
   }
 
   async createUser(institutionId: string, adminId: string, dto: CreateInstitutionUserDto) {
-    if (dto.role === RoleName.PLATFORM_SUPER_ADMIN) {
-      const callerSuperAdmin = await this.roleRepo.findOne({
-        where: { userId: adminId, roleName: RoleName.PLATFORM_SUPER_ADMIN },
-      });
-      if (!callerSuperAdmin) {
-        throw new ForbiddenException('Only Platform Super Admin can provision a Platform Super Admin');
-      }
-    }
-
     const email = dto.email.toLowerCase().trim();
     const existing = await this.userRepo.findOne({ where: { email } });
     if (existing) throw new ConflictException('Email already exists');
@@ -143,14 +134,6 @@ export class AdminService {
     if (targetUserId === adminId) {
       throw new ForbiddenException('Privilege escalation denied: cannot assign roles to yourself');
     }
-    if (role === RoleName.PLATFORM_SUPER_ADMIN) {
-      const callerSuperAdmin = await this.roleRepo.findOne({
-        where: { userId: adminId, roleName: RoleName.PLATFORM_SUPER_ADMIN },
-      });
-      if (!callerSuperAdmin) {
-        throw new ForbiddenException('Privilege escalation denied: only Platform Super Admin can grant Platform Super Admin');
-      }
-    }
 
     const target = await this.userRepo.findOne({ where: { id: targetUserId, institutionId } });
     if (!target) throw new NotFoundException('User not found in institution');
@@ -177,16 +160,8 @@ export class AdminService {
   }
 
   async revokeRole(institutionId: string, adminId: string, targetUserId: string, role: RoleName) {
-    if (targetUserId === adminId && (role === RoleName.ADMIN || role === RoleName.PLATFORM_SUPER_ADMIN)) {
+    if (targetUserId === adminId && role === RoleName.ADMIN) {
       throw new BadRequestException('Cannot revoke your own administrative role');
-    }
-    if (role === RoleName.PLATFORM_SUPER_ADMIN) {
-      const callerSuperAdmin = await this.roleRepo.findOne({
-        where: { userId: adminId, roleName: RoleName.PLATFORM_SUPER_ADMIN },
-      });
-      if (!callerSuperAdmin) {
-        throw new ForbiddenException('Privilege escalation denied: only Platform Super Admin can revoke Platform Super Admin');
-      }
     }
     const target = await this.userRepo.findOne({ where: { id: targetUserId, institutionId } });
     if (!target) throw new NotFoundException('User not found in institution');

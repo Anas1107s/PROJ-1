@@ -35,8 +35,15 @@ import { AuditEvent } from '../../database/entities/audit-event.entity';
 import { SchoolAnnouncement, Subject } from '../../database/entities/school-admin.entity';
 import { PlatformSetting } from '../../database/entities/platform-setting.entity';
 import { Notification, NotificationCategory, NotificationPriority } from '../../database/entities/notification.entity';
+import { FinancialPartyGroup, FinancialRecord, FinancialRecordType, FinancialStatus } from '../../database/entities/financial-record.entity';
 import { AuditService } from '../audit/audit.service';
 import { validateAndNormalizeEmail } from '../../common/config/security-config.util';
+import {
+  decryptClassCode,
+  encryptClassCode,
+  generateClassCode12,
+  hashClassCode,
+} from '../../common/config/class-code.util';
 import {
   AdminAssignClassroomMemberDto,
   AdminCommunicationPolicyDto,
@@ -49,6 +56,8 @@ import {
   AdminUpdateClassroomDto,
   AdminUpdateExamScheduleDto,
   AdminUpdateUserDto,
+  CreateFinancialRecordDto,
+  UpdateFinancialRecordDto,
 } from './dto/school-admin.dto';
 
 @Injectable()
@@ -107,6 +116,9 @@ export class SchoolAdminWorkspaceService {
     @Optional()
     @InjectRepository(PlatformSetting)
     private readonly platformSettingRepo?: Repository<PlatformSetting>,
+    @Optional()
+    @InjectRepository(FinancialRecord)
+    private readonly financialRepo?: Repository<FinancialRecord>,
   ) {}
 
   private async getInstitutionCourses(institutionId: string) {
@@ -207,6 +219,8 @@ export class SchoolAdminWorkspaceService {
         ) / 10
       : 0;
 
+    const financialSummary = await this.computeFinancialSummary(institutionId);
+
     return {
       totalUsers,
       activeUsers,
@@ -238,6 +252,7 @@ export class SchoolAdminWorkspaceService {
         completedAttempts: attempts.filter((a) => a.status !== AttemptStatus.IN_PROGRESS).length,
         averageScore: averageExamScore,
       },
+      financialSummary,
       recentSecurityEvents: recentEvents,
       recentActivities: recentEvents,
     };
@@ -336,14 +351,6 @@ export class SchoolAdminWorkspaceService {
     }
     const target = await this.userRepo.findOne({ where: { id: targetUserId, institutionId } });
     if (!target) throw new NotFoundException('User not found in institution');
-
-    // Never allow a School Admin to deactivate a Platform Super Admin
-    const isSuperAdmin = await this.userRoleRepo.findOne({
-      where: { userId: targetUserId, roleName: RoleName.PLATFORM_SUPER_ADMIN },
-    });
-    if (isSuperAdmin) {
-      throw new ForbiddenException('Cannot remove a Platform Super Admin account');
-    }
 
     target.isActive = false;
     target.approvalStatus = 'REMOVED';
@@ -494,7 +501,7 @@ export class SchoolAdminWorkspaceService {
         section: c.section,
         subject: c.subject,
         room: c.room,
-        classCode: c.classCode,
+        classCode: decryptClassCode(c.classCodeEncrypted, c.id, c.classCode),
         status: c.status,
         departmentId: c.departmentId,
         termId: c.termId,
@@ -514,10 +521,21 @@ export class SchoolAdminWorkspaceService {
     const owner = await this.userRepo.findOne({ where: { id: ownerId, institutionId } });
     if (!owner) throw new NotFoundException('Assigned teacher not found in institution');
 
-    const classCode = crypto.randomBytes(4).toString('hex').slice(0, 7).toUpperCase();
+    let plainCode = generateClassCode12();
+    let classCodeHash = hashClassCode(plainCode);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const existsHash = await this.courseRepo.findOne({ where: { classCodeHash } });
+      const existsLegacy = await this.courseRepo.findOne({ where: { classCode: plainCode } });
+      if (!existsHash && !existsLegacy) break;
+      plainCode = generateClassCode12();
+      classCodeHash = hashClassCode(plainCode);
+    }
+    const courseId = crypto.randomUUID();
+    const classCodeEncrypted = encryptClassCode(plainCode, courseId);
 
     const created = await this.dataSource.transaction(async (manager) => {
       const course = manager.create(Course, {
+        id: courseId,
         institutionId,
         ownerId: owner.id,
         name: dto.name.trim(),
@@ -527,7 +545,9 @@ export class SchoolAdminWorkspaceService {
         description: dto.description?.trim() || null,
         departmentId: dto.departmentId || null,
         termId: dto.termId || null,
-        classCode,
+        classCode: null,
+        classCodeHash,
+        classCodeEncrypted,
         status: ClassStatus.ACTIVE,
       });
       await manager.save(course);
@@ -550,7 +570,11 @@ export class SchoolAdminWorkspaceService {
       details: { name: created.name, ownerId: owner.id },
     });
 
-    return created;
+    const { classCodeHash: _h, classCodeEncrypted: _e, ...safeCreated } = created as any;
+    return {
+      ...safeCreated,
+      classCode: plainCode,
+    };
   }
 
   async updateClassroom(
@@ -1371,6 +1395,231 @@ export class SchoolAdminWorkspaceService {
     });
 
     return this.getInstitutionSettings(institutionId);
+  }
+
+  // ========================================================================
+  // Financial Records Management (Strictly School Admin Only)
+  // ========================================================================
+
+  private resolveFinancialPartyGroup(record: Partial<FinancialRecord>): FinancialPartyGroup {
+    if (record.partyGroup && Object.values(FinancialPartyGroup).includes(record.partyGroup)) {
+      return record.partyGroup;
+    }
+    if (record.recordType === FinancialRecordType.STAFF_PAYROLL) {
+      return FinancialPartyGroup.TEACHER;
+    }
+    if (
+      record.recordType === FinancialRecordType.EXPENSE ||
+      record.recordType === FinancialRecordType.OTHER_INCOME
+    ) {
+      return FinancialPartyGroup.INSTITUTION_MANAGEMENT;
+    }
+    return FinancialPartyGroup.STUDENT;
+  }
+
+  private summarizeFinancialSlice(records: FinancialRecord[]) {
+    const active = records.filter((r) => r.status !== FinancialStatus.CANCELLED);
+    let totalCollected = 0;
+    let totalPending = 0;
+    let totalOverdue = 0;
+    let totalExpenses = 0;
+    let totalPayroll = 0;
+
+    for (const r of active) {
+      const amt = Number(r.amount || 0);
+      const isIncome =
+        r.recordType === FinancialRecordType.TUITION_FEE ||
+        r.recordType === FinancialRecordType.OTHER_INCOME;
+
+      if (isIncome) {
+        if (r.status === FinancialStatus.PAID) totalCollected += amt;
+        else if (r.status === FinancialStatus.OVERDUE) totalOverdue += amt;
+        else totalPending += amt;
+      } else if (r.recordType === FinancialRecordType.STAFF_PAYROLL) {
+        if (r.status === FinancialStatus.PAID) totalPayroll += amt;
+        else if (r.status === FinancialStatus.OVERDUE) totalOverdue += amt;
+        else totalPending += amt;
+      } else {
+        if (r.status === FinancialStatus.PAID) totalExpenses += amt;
+        else if (r.status === FinancialStatus.OVERDUE) totalOverdue += amt;
+        else totalPending += amt;
+      }
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    return {
+      totalCollected: round2(totalCollected),
+      totalPending: round2(totalPending),
+      totalOverdue: round2(totalOverdue),
+      totalPayroll: round2(totalPayroll),
+      totalExpenses: round2(totalExpenses),
+      netBalance: round2(totalCollected - totalPayroll - totalExpenses),
+      recordsCount: active.length,
+      currency: 'INR',
+    };
+  }
+
+  async computeFinancialSummary(institutionId: string) {
+    const records = this.financialRepo
+      ? await this.financialRepo.find({ where: { institutionId } }).catch(() => [])
+      : [];
+    const overall = this.summarizeFinancialSlice(records);
+    const byGroup: Record<FinancialPartyGroup, ReturnType<typeof this.summarizeFinancialSlice>> = {
+      [FinancialPartyGroup.TEACHER]: this.summarizeFinancialSlice(
+        records.filter((r) => this.resolveFinancialPartyGroup(r) === FinancialPartyGroup.TEACHER),
+      ),
+      [FinancialPartyGroup.STUDENT]: this.summarizeFinancialSlice(
+        records.filter((r) => this.resolveFinancialPartyGroup(r) === FinancialPartyGroup.STUDENT),
+      ),
+      [FinancialPartyGroup.OFFICE_STAFF]: this.summarizeFinancialSlice(
+        records.filter((r) => this.resolveFinancialPartyGroup(r) === FinancialPartyGroup.OFFICE_STAFF),
+      ),
+      [FinancialPartyGroup.INSTITUTION_MANAGEMENT]: this.summarizeFinancialSlice(
+        records.filter(
+          (r) => this.resolveFinancialPartyGroup(r) === FinancialPartyGroup.INSTITUTION_MANAGEMENT,
+        ),
+      ),
+    };
+    return { ...overall, byGroup };
+  }
+
+  async listFinancialRecords(
+    institutionId: string,
+    filters?: { recordType?: string; status?: string; partyGroup?: string },
+  ) {
+    const all = this.financialRepo
+      ? await this.financialRepo.find({
+          where: { institutionId },
+          order: { createdAt: 'DESC' },
+        })
+      : [];
+    const normalized = all.map((r) => ({
+      ...r,
+      partyGroup: this.resolveFinancialPartyGroup(r),
+      currency: 'INR',
+    }));
+    const items = normalized.filter((r) => {
+      if (filters?.partyGroup && filters.partyGroup !== 'ALL' && r.partyGroup !== filters.partyGroup) {
+        return false;
+      }
+      if (filters?.recordType && filters.recordType !== 'ALL' && r.recordType !== filters.recordType) {
+        return false;
+      }
+      if (filters?.status && filters.status !== 'ALL' && r.status !== filters.status) {
+        return false;
+      }
+      return true;
+    });
+    const summary = await this.computeFinancialSummary(institutionId);
+    return { summary, items };
+  }
+
+  async createFinancialRecord(
+    institutionId: string,
+    adminId: string,
+    dto: CreateFinancialRecordDto,
+  ) {
+    if (!this.financialRepo) {
+      throw new BadRequestException('Financial repository is unavailable');
+    }
+    const status = dto.status ?? FinancialStatus.PENDING;
+    const partyGroup = this.resolveFinancialPartyGroup({
+      partyGroup: dto.partyGroup,
+      recordType: dto.recordType,
+    });
+    const record = this.financialRepo.create({
+      institutionId,
+      partyGroup,
+      recordType: dto.recordType,
+      title: dto.title.trim(),
+      description: dto.description?.trim() ?? null,
+      amount: Number(dto.amount),
+      currency: (dto.currency || 'INR').toUpperCase().trim(),
+      status,
+      category: dto.category?.trim() ?? null,
+      userId: dto.userId ?? null,
+      userName: dto.userName?.trim() ?? null,
+      dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+      paidAt: status === FinancialStatus.PAID ? new Date() : null,
+      referenceNumber: dto.referenceNumber?.trim() ?? null,
+      createdBy: adminId,
+    });
+    const saved = await this.financialRepo.save(record);
+
+    await this.safeAuditLog({
+      institutionId,
+      actorId: adminId,
+      eventType: 'FINANCIAL_RECORD_CREATED',
+      resourceType: 'financial_record',
+      resourceId: saved.id,
+      details: {
+        partyGroup: saved.partyGroup,
+        recordType: saved.recordType,
+        amount: saved.amount,
+        status: saved.status,
+      },
+    });
+
+    return saved;
+  }
+
+  async updateFinancialRecord(
+    institutionId: string,
+    adminId: string,
+    id: string,
+    dto: UpdateFinancialRecordDto,
+  ) {
+    if (!this.financialRepo) {
+      throw new BadRequestException('Financial repository is unavailable');
+    }
+    const existing = await this.financialRepo.findOne({ where: { id, institutionId } });
+    if (!existing) throw new NotFoundException('Financial record not found in institution');
+
+    if (dto.partyGroup !== undefined) existing.partyGroup = dto.partyGroup;
+    if (dto.title !== undefined) existing.title = dto.title.trim();
+    if (dto.description !== undefined) existing.description = dto.description?.trim() ?? null;
+    if (dto.amount !== undefined) existing.amount = Number(dto.amount);
+    if (dto.category !== undefined) existing.category = dto.category?.trim() ?? null;
+    if (dto.dueDate !== undefined) existing.dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
+    if (dto.referenceNumber !== undefined) existing.referenceNumber = dto.referenceNumber?.trim() ?? null;
+    if (dto.status !== undefined) {
+      existing.status = dto.status;
+      if (dto.status === FinancialStatus.PAID && !existing.paidAt) {
+        existing.paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
+      }
+    }
+    if (dto.paidAt !== undefined) {
+      existing.paidAt = dto.paidAt ? new Date(dto.paidAt) : null;
+    }
+
+    const saved = await this.financialRepo.save(existing);
+    await this.safeAuditLog({
+      institutionId,
+      actorId: adminId,
+      eventType: 'FINANCIAL_RECORD_UPDATED',
+      resourceType: 'financial_record',
+      resourceId: saved.id,
+      details: { status: saved.status, amount: saved.amount },
+    });
+    return saved;
+  }
+
+  async deleteFinancialRecord(institutionId: string, adminId: string, id: string) {
+    if (!this.financialRepo) {
+      throw new BadRequestException('Financial repository is unavailable');
+    }
+    const existing = await this.financialRepo.findOne({ where: { id, institutionId } });
+    if (!existing) throw new NotFoundException('Financial record not found in institution');
+
+    await this.financialRepo.remove(existing);
+    await this.safeAuditLog({
+      institutionId,
+      actorId: adminId,
+      eventType: 'FINANCIAL_RECORD_DELETED',
+      resourceType: 'financial_record',
+      resourceId: id,
+    });
+    return { deleted: true, id };
   }
 
   private async safeAuditLog(params: {

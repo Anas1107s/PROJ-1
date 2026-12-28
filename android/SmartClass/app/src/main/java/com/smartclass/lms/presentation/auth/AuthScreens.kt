@@ -37,6 +37,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.smartclass.lms.presentation.common.GoogleGIcon
+import com.smartclass.lms.presentation.common.LanguagePickerButton
+import com.smartclass.lms.presentation.common.LocalAppStrings
 import com.smartclass.lms.presentation.common.ScholarisCard
 import com.smartclass.lms.util.BiometricHelper
 
@@ -49,18 +51,17 @@ private data class RbacRoleOption(
 )
 
 private val LOGIN_ROLE_OPTIONS = listOf(
-    RbacRoleOption(null, "Auto", "Signs in with your account's assigned RBAC role."),
     RbacRoleOption("STUDENT", "Student", "Verifies your account holds the Student role."),
     RbacRoleOption("TEACHER", "Teacher", "Verifies your account holds the Teacher role."),
     RbacRoleOption("GUARDIAN", "Parent", "Verifies your account holds the Parent/Guardian role."),
-    RbacRoleOption("ADMIN", "School Admin", "Verifies your account holds the School Admin role.")
+    RbacRoleOption("ADMIN", "Admin", "Verifies your account holds the Admin role.")
 )
 
 private val REGISTER_ROLE_OPTIONS = listOf(
     RbacRoleOption("STUDENT", "Student", "Join classrooms by code, submit coursework, take exams & track grades."),
     RbacRoleOption("TEACHER", "Teacher", "Create classrooms, post materials & assignments, grade & mark attendance."),
     RbacRoleOption("GUARDIAN", "Parent / Guardian", "Monitor linked children's attendance, marks, assignments & teacher feedback."),
-    RbacRoleOption("ADMIN", "School Admin", "Create & administer an institution, classes, users & RBAC permissions.")
+    RbacRoleOption("ADMIN", "Admin", "Create & administer an institution, classes, users & RBAC permissions.")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,17 +70,27 @@ fun LoginScreen(
     uiState: AuthUiState,
     onLogin: (String, String, String?, String?) -> Unit,
     onGetGoogleSignInIntent: () -> Intent? = { null },
-    onGoogleSignInResult: (Intent?, String?, String, String?) -> Unit = { _, _, _, _ -> },
+    onGoogleSignInResult: (Activity?, Intent?, String?, String, String?) -> Unit = { _, _, _, _, _ -> },
     onSendPhoneOtp: (Activity, String) -> Unit = { _, _ -> },
     onVerifyPhoneOtp: (String, String?, String?, String, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
     onResetPhoneOtp: () -> Unit = {},
     onCompleteFirebaseRegistration: (String, String?, String) -> Unit = { _, _, _ -> },
     onBiometricSuccess: () -> Unit,
+    onContinueWithoutLogin: (String) -> Unit = {}, // TEMP TEST PREVIEW
     onToggleTheme: () -> Unit = {},
+    currentLanguage: String = "en",
+    onSelectLanguage: (String) -> Unit = {},
     onCancelAddAccount: () -> Unit = {},
     onNavigateRegister: () -> Unit,
     onNavigateForgot: () -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val roleLabels = mapOf(
+        "STUDENT" to s.roleStudent,
+        "TEACHER" to s.roleTeacher,
+        "GUARDIAN" to s.roleParent,
+        "ADMIN" to s.roleAdmin
+    )
     var loginMethod by remember { mutableStateOf(LoginMethod.EMAIL) }
     var selectedLoginRole by remember { mutableStateOf<String?>(null) }
     var pendingRole by remember { mutableStateOf("STUDENT") }
@@ -97,8 +108,8 @@ fun LoginScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK || result.data != null) {
-            val firstTimeRole = selectedLoginRole?.takeIf { it in listOf("STUDENT", "TEACHER", "GUARDIAN") } ?: pendingRole
-            onGoogleSignInResult(result.data, null, firstTimeRole, selectedLoginRole)
+            val firstTimeRole = selectedLoginRole?.takeIf { it in listOf("STUDENT", "TEACHER", "GUARDIAN") } ?: "STUDENT"
+            onGoogleSignInResult(activity, result.data, "smartclass-workspace", firstTimeRole, selectedLoginRole)
         }
     }
 
@@ -145,17 +156,26 @@ fun LoginScreen(
                 )
             }
 
-            IconButton(
-                onClick = onToggleTheme,
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    Icons.Default.Contrast,
-                    contentDescription = "Toggle theme",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                LanguagePickerButton(
+                    currentLanguageCode = currentLanguage,
+                    onSelectLanguage = onSelectLanguage
                 )
+                IconButton(
+                    onClick = onToggleTheme,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    )
+                ) {
+                    Icon(
+                        Icons.Default.Contrast,
+                        contentDescription = "Toggle theme",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -192,13 +212,13 @@ fun LoginScreen(
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Welcome back",
+                    s.welcomeBack,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    "Sign in to access your classes, coursework, and grades.",
+                    s.signInSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -217,51 +237,60 @@ fun LoginScreen(
                             onClick = { loginMethod = LoginMethod.EMAIL },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                             icon = { Icon(Icons.Default.Email, null, Modifier.size(16.dp)) }
-                        ) { Text("Password", maxLines = 1) }
+                        ) { Text(s.passwordTab, maxLines = 1) }
                         SegmentedButton(
                             selected = loginMethod == LoginMethod.PHONE,
                             onClick = { loginMethod = LoginMethod.PHONE },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                             icon = { Icon(Icons.Default.Phone, null, Modifier.size(16.dp)) }
-                        ) { Text("Phone", maxLines = 1) }
+                        ) { Text(s.phoneTab, maxLines = 1) }
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "Sign in as (RBAC role)",
+                            s.signInAs,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LOGIN_ROLE_OPTIONS.forEach { option ->
-                                FilterChip(
-                                    selected = selectedLoginRole == option.code,
-                                    onClick = { selectedLoginRole = option.code },
-                                    label = { Text(option.label, maxLines = 1) }
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LOGIN_ROLE_OPTIONS.chunked(2).forEach { rowOptions ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowOptions.forEach { option ->
+                                        FilterChip(
+                                            selected = selectedLoginRole == option.code,
+                                            onClick = { selectedLoginRole = option.code },
+                                            label = {
+                                                Text(
+                                                    roleLabels[option.code] ?: option.label,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                         }
                         val activeRoleDesc = LOGIN_ROLE_OPTIONS.firstOrNull { it.code == selectedLoginRole }?.description.orEmpty()
-                        if (activeRoleDesc.isNotBlank()) {
-                            Text(
-                                activeRoleDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            activeRoleDesc.ifBlank { s.selectRolePrompt },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selectedLoginRole == null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     if (loginMethod == LoginMethod.EMAIL) {
                         OutlinedTextField(
                             value = email,
                             onValueChange = { email = it },
-                            label = { Text("Email address") },
+                            label = { Text(s.emailAddress) },
                             leadingIcon = { Icon(Icons.Default.MailOutline, contentDescription = null) },
                             isError = emailFormatError != null,
                             supportingText = emailFormatError?.let { msg -> { Text(msg) } },
@@ -277,7 +306,7 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("Password") },
+                            label = { Text(s.password) },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
@@ -305,7 +334,7 @@ fun LoginScreen(
                                 onClick = onNavigateForgot,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                             ) {
-                                Text("Forgot password?")
+                                Text(s.forgotPassword)
                             }
                         }
                     } else {
@@ -476,7 +505,7 @@ fun LoginScreen(
                                 }
                             }
                         },
-                        enabled = !uiState.isLoading && (
+                        enabled = !uiState.isLoading && selectedLoginRole != null && (
                             loginMethod == LoginMethod.PHONE || emailFormatError == null
                         ),
                         shape = CircleShape,
@@ -485,18 +514,14 @@ fun LoginScreen(
                             .height(50.dp)
                     ) {
                         if (uiState.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            Text("Please wait...", fontWeight = FontWeight.Medium)
                         } else {
                             Text(
                                 when {
-                                    uiState.mfaRequired -> "Verify & Sign in"
+                                    uiState.mfaRequired -> "Verify & ${s.signIn}"
                                     loginMethod == LoginMethod.PHONE && uiState.phoneVerificationId == null -> "Send verification code"
-                                    loginMethod == LoginMethod.PHONE -> "Verify & Sign in"
-                                    else -> "Sign in"
+                                    loginMethod == LoginMethod.PHONE -> "Verify & ${s.signIn}"
+                                    else -> s.signIn
                                 },
                                 fontWeight = FontWeight.Medium
                             )
@@ -520,7 +545,7 @@ fun LoginScreen(
                                 googleLauncher.launch(intent)
                             }
                         },
-                        enabled = !uiState.isLoading,
+                        enabled = !uiState.isLoading && selectedLoginRole != null,
                         shape = CircleShape,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -529,7 +554,21 @@ fun LoginScreen(
                     ) {
                         GoogleGIcon(modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("Continue with Google", color = MaterialTheme.colorScheme.onSurface)
+                        Text(s.continueWithGoogle, color = MaterialTheme.colorScheme.onSurface)
+                    }
+
+                    // TEMP TEST PREVIEW — debug-only quick role preview without login
+                    if (com.smartclass.lms.BuildConfig.DEBUG) {
+                        TextButton(
+                            onClick = { selectedLoginRole?.let(onContinueWithoutLogin) },
+                            enabled = !uiState.isLoading && selectedLoginRole != null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "Continue without login (Test)",
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
 
                     if (uiState.biometricEnabled && uiState.activeSession != null && activity != null && BiometricHelper.isAvailable(activity)) {
@@ -561,12 +600,12 @@ fun LoginScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Don't have an account?",
+                s.noAccountPrompt,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             TextButton(onClick = onNavigateRegister) {
-                Text("Create account", fontWeight = FontWeight.SemiBold)
+                Text(s.createAccount, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -590,7 +629,7 @@ fun RegisterScreen(
     onToggleTheme: () -> Unit = {},
     onBack: () -> Unit
 ) {
-    var selectedRole by remember { mutableStateOf("STUDENT") }
+    var selectedRole by remember { mutableStateOf<String?>(null) }
     var displayName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -598,6 +637,13 @@ fun RegisterScreen(
     var institutionName by remember { mutableStateOf("") }
     var institutionSlug by remember { mutableStateOf("") }
     var showSchoolCodeField by remember { mutableStateOf(false) }
+    val s = LocalAppStrings.current
+    val regRoleLabels = mapOf(
+        "STUDENT" to s.roleStudent,
+        "TEACHER" to s.roleTeacher,
+        "GUARDIAN" to s.roleParent,
+        "ADMIN" to s.roleAdmin
+    )
 
     val emailFormatError = remember(email) { if (email.isNotBlank()) validateEmailError(email) else null }
     val passwordError = remember(password) {
@@ -621,7 +667,7 @@ fun RegisterScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text("Create account") },
+                title = { Text(s.createAccount) },
                 actions = {
                     IconButton(onClick = onToggleTheme) {
                         Icon(Icons.Default.Contrast, contentDescription = "Toggle theme")
@@ -658,7 +704,7 @@ fun RegisterScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Select your role (RBAC)",
+                            s.selectYourRole,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -672,7 +718,7 @@ fun RegisterScreen(
                                 FilterChip(
                                     selected = selectedRole == code,
                                     onClick = { selectedRole = code },
-                                    label = { Text(opt.label, maxLines = 1) }
+                                    label = { Text(regRoleLabels[code] ?: opt.label, maxLines = 1) }
                                 )
                             }
                         }
@@ -685,7 +731,7 @@ fun RegisterScreen(
                                 FilterChip(
                                     selected = selectedRole == code,
                                     onClick = { selectedRole = code },
-                                    label = { Text(opt.label, maxLines = 1) }
+                                    label = { Text(regRoleLabels[code] ?: opt.label, maxLines = 1) }
                                 )
                             }
                         }
@@ -708,7 +754,7 @@ fun RegisterScreen(
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { displayName = it },
-                        label = { Text("Full name") },
+                        label = { Text(s.fullName) },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -717,7 +763,7 @@ fun RegisterScreen(
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        label = { Text("Email address") },
+                        label = { Text(s.emailAddress) },
                         placeholder = { Text("name@gmail.com") },
                         leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                         isError = emailFormatError != null,
@@ -849,18 +895,20 @@ fun RegisterScreen(
                             if (!otpSentForCurrentEmail) {
                                 onSendRegistrationOtp(email)
                             } else {
+                                val chosenRole = selectedRole ?: return@Button
                                 onRegister(
                                     email,
                                     password,
                                     displayName,
                                     institutionSlug.ifBlank { "smartclass-workspace" },
-                                    selectedRole,
+                                    chosenRole,
                                     emailOtp,
-                                    institutionName.trim().takeIf { selectedRole == "ADMIN" && it.isNotEmpty() }
+                                    institutionName.trim().takeIf { chosenRole == "ADMIN" && it.isNotEmpty() }
                                 )
                             }
                         },
                         enabled = !uiState.isLoading &&
+                            selectedRole != null &&
                             displayName.trim().length >= 2 &&
                             emailFormatError == null &&
                             email.isNotBlank() &&
@@ -873,15 +921,11 @@ fun RegisterScreen(
                             .height(50.dp)
                     ) {
                         if (uiState.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            Text("Please wait...", fontWeight = FontWeight.Medium)
                         } else {
                             Text(
-                                if (!otpSentForCurrentEmail) "Send Email OTP"
-                                else "Verify OTP & Create Account",
+                                if (!otpSentForCurrentEmail) s.sendEmailOtp
+                                else "Verify OTP & ${s.createAccount}",
                                 fontWeight = FontWeight.Medium
                             )
                         }

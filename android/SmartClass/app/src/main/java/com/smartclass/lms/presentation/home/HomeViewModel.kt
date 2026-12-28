@@ -13,14 +13,36 @@ import com.smartclass.lms.data.repository.LmsRepository
 import com.smartclass.lms.util.OfflineSyncWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+enum class DashboardRole(val label: String) {
+    STUDENT("Student"),
+    TEACHER("Teacher"),
+    GUARDIAN("Parent"),
+    ADMIN("Admin")
+}
+
+fun resolveAvailableDashboardRoles(rawRoles: List<String>): List<DashboardRole> {
+    val roles = rawRoles.map { it.uppercase() }.toSet()
+    val result = mutableListOf<DashboardRole>()
+    if ("ADMIN" in roles) result.add(DashboardRole.ADMIN)
+    if ("TEACHER" in roles || "CO_TEACHER" in roles) result.add(DashboardRole.TEACHER)
+    if ("GUARDIAN" in roles) result.add(DashboardRole.GUARDIAN)
+    if ("STUDENT" in roles) result.add(DashboardRole.STUDENT)
+    if (result.isEmpty()) result.add(DashboardRole.STUDENT)
+    return result
+}
 
 data class HomeUiState(
     val isLoading: Boolean = true,
     val isCreatingClass: Boolean = false,
     val error: String? = null,
+    val availableRoles: List<DashboardRole> = listOf(DashboardRole.STUDENT),
+    val selectedRole: DashboardRole = DashboardRole.STUDENT,
     val courses: List<CourseDto> = emptyList(),
     val archivedCourses: List<CourseDto> = emptyList(),
     val hiddenCourseIds: Set<String> = emptySet(),
@@ -30,11 +52,18 @@ data class HomeUiState(
     val studentDashboard: StudentDashboardDto? = null,
     val teacherDashboard: TeacherDashboardDto? = null,
     val adminDashboard: AdminDashboardDto? = null,
+    val guardianDashboard: GuardianDashboardDto? = null,
+    val selectedChildId: String? = null,
     val guardianSummaries: List<GuardianSummaryDto> = emptyList(),
     val unreadNotifications: Int = 0,
     val pendingSyncCount: Int = 0,
     val effectivePermissions: Set<String> = emptySet(),
-    val actionFeedback: String? = null
+    val actionFeedback: String? = null,
+    val searchQuery: String = "",
+    val searchFilter: String = "all",
+    val isSearching: Boolean = false,
+    val teacherSearchResult: TeacherSearchResponseDto? = null,
+    val adminSearchResult: AdminSearchResponseDto? = null
 )
 
 @HiltViewModel
@@ -48,6 +77,13 @@ class HomeViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    private var searchJob: Job? = null
+    // TEMP TEST PREVIEW
+    private var previewSession: com.smartclass.lms.data.local.StoredAccountSession? = null
+
+    fun setSession(session: com.smartclass.lms.data.local.StoredAccountSession?) {
+        previewSession = if (PreviewDemoData.isPreviewSession(session)) session else null
+    }
 
     init {
         viewModelScope.launch {
@@ -104,43 +140,201 @@ class HomeViewModel @Inject constructor(
         refresh()
     }
 
+    fun selectDashboardRole(role: DashboardRole) {
+        if (role !in _uiState.value.availableRoles) return
+        if (_uiState.value.selectedRole == role) return
+        searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            selectedRole = role,
+            studentDashboard = null,
+            teacherDashboard = null,
+            adminDashboard = null,
+            guardianDashboard = null,
+            guardianSummaries = emptyList(),
+            searchQuery = "",
+            searchFilter = "all",
+            isSearching = false,
+            teacherSearchResult = null,
+            adminSearchResult = null
+        )
+        refresh()
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _uiState.value = _uiState.value.copy(searchQuery = query)
+        triggerRoleSearch(query, _uiState.value.searchFilter)
+    }
+
+    fun onSearchFilterChange(filter: String) {
+        _uiState.value = _uiState.value.copy(searchFilter = filter)
+        if (_uiState.value.searchQuery.trim().length >= 2) {
+            triggerRoleSearch(_uiState.value.searchQuery, filter)
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            searchQuery = "",
+            isSearching = false,
+            teacherSearchResult = null,
+            adminSearchResult = null
+        )
+    }
+
+    private fun triggerRoleSearch(rawQuery: String, filter: String) {
+        searchJob?.cancel()
+        val trimmed = rawQuery.trim()
+        if (trimmed.length < 2) {
+            _uiState.value = _uiState.value.copy(
+                isSearching = false,
+                teacherSearchResult = null,
+                adminSearchResult = null
+            )
+            return
+        }
+        val activeRole = _uiState.value.selectedRole
+        if (activeRole != DashboardRole.TEACHER && activeRole != DashboardRole.ADMIN) return
+
+        searchJob = viewModelScope.launch {
+            if (previewSession != null) {
+                if (activeRole == DashboardRole.TEACHER) {
+                    _uiState.value = _uiState.value.copy(
+                        isSearching = false,
+                        teacherSearchResult = PreviewDemoData.searchTeacher(trimmed, filter)
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isSearching = false,
+                        adminSearchResult = PreviewDemoData.searchAdmin(trimmed, filter)
+                    )
+                }
+                return@launch
+            }
+            delay(220)
+            _uiState.value = _uiState.value.copy(isSearching = true)
+            if (activeRole == DashboardRole.TEACHER) {
+                val res = runCatching { api.teacherSearch(trimmed, type = filter, limit = 10) }.getOrNull()
+                _uiState.value = _uiState.value.copy(
+                    isSearching = false,
+                    teacherSearchResult = res ?: TeacherSearchResponseDto()
+                )
+            } else {
+                val res = runCatching { api.adminSearch(trimmed, type = filter, limit = 10) }.getOrNull()
+                _uiState.value = _uiState.value.copy(
+                    isSearching = false,
+                    adminSearchResult = res ?: AdminSearchResponseDto()
+                )
+            }
+        }
+    }
+
+    fun selectGuardianChild(studentId: String) {
+        _uiState.value = _uiState.value.copy(selectedChildId = studentId)
+        refresh()
+    }
+
     fun refresh() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            val roles = authRepository.getActiveSession()?.roles.orEmpty()
+            // TEMP TEST PREVIEW — return instant mock data with zero network calls
+            val preview = previewSession
+            if (preview != null) {
+                val available = resolveAvailableDashboardRoles(preview.roles)
+                val activeRole = available.first()
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    error = null,
+                    availableRoles = available,
+                    selectedRole = activeRole,
+                    courses = when (activeRole) {
+                        DashboardRole.TEACHER -> PreviewDemoData.teacherCourses
+                        DashboardRole.STUDENT -> PreviewDemoData.studentCourses
+                        else -> emptyList()
+                    },
+                    archivedCourses = emptyList(),
+                    pendingInvitations = emptyList(),
+                    studentDashboard = if (activeRole == DashboardRole.STUDENT) PreviewDemoData.studentDashboard else null,
+                    teacherDashboard = if (activeRole == DashboardRole.TEACHER) PreviewDemoData.teacherDashboard else null,
+                    adminDashboard = if (activeRole == DashboardRole.ADMIN) PreviewDemoData.adminDashboard else null,
+                    guardianDashboard = if (activeRole == DashboardRole.GUARDIAN) PreviewDemoData.guardianDashboard else null,
+                    unreadNotifications = if (activeRole == DashboardRole.STUDENT) 2 else 0,
+                    effectivePermissions = PreviewDemoData.permissionsForRole(activeRole)
+                )
+                return@launch
+            }
+            val rawRoles = authRepository.getActiveSession()?.roles.orEmpty()
+            val available = resolveAvailableDashboardRoles(rawRoles)
+            val activeRole = if (_uiState.value.selectedRole in available) {
+                _uiState.value.selectedRole
+            } else {
+                available.first()
+            }
 
-            val classesRes = lmsRepository.refreshClasses()
+            _uiState.value = _uiState.value.copy(
+                isLoading = true,
+                error = null,
+                availableRoles = available,
+                selectedRole = activeRole
+            )
+
             runCatching { lmsRepository.refreshNotifications() }
             val myPerms = runCatching { api.getMyRbacPermissions().permissions.toSet() }
                 .getOrDefault(_uiState.value.effectivePermissions)
-            val archived = runCatching { api.listClasses(status = "ARCHIVED") }.getOrDefault(emptyList())
-            val invites = runCatching { api.listMyInvitations() }.getOrDefault(emptyList())
 
             var studentDash: StudentDashboardDto? = null
             var teacherDash: TeacherDashboardDto? = null
             var adminDash: AdminDashboardDto? = null
+            var guardianDash: GuardianDashboardDto? = null
             var guardianList: List<GuardianSummaryDto> = emptyList()
+            var classesRes: Result<List<CourseDto>> = Result.success(emptyList())
+            var archived: List<CourseDto> = emptyList()
+            var invites: List<InvitationDto> = emptyList()
 
-            if (roles.contains("ADMIN")) {
-                adminDash = runCatching { api.getAdminDashboard() }.getOrNull()
-            }
-            if (roles.contains("GUARDIAN") && !roles.contains("STUDENT") && !roles.contains("TEACHER")) {
-                guardianList = runCatching { api.getGuardianSummaries() }.getOrDefault(emptyList())
-            } else {
-                teacherDash = runCatching { api.getTeacherDashboard() }.getOrNull()
-                studentDash = runCatching { api.getStudentDashboard() }.getOrNull()
+            when (activeRole) {
+                DashboardRole.ADMIN -> {
+                    adminDash = runCatching { api.getAdminDashboard() }.getOrNull()
+                    classesRes = Result.success(emptyList())
+                }
+                DashboardRole.GUARDIAN -> {
+                    guardianDash = runCatching {
+                        api.getGuardianDashboard(_uiState.value.selectedChildId)
+                    }.getOrNull()
+                    guardianList = runCatching { api.getGuardianSummaries() }.getOrDefault(emptyList())
+                    classesRes = Result.success(emptyList())
+                }
+                DashboardRole.TEACHER -> {
+                    classesRes = lmsRepository.refreshClasses()
+                    archived = runCatching { api.listClasses(status = "ARCHIVED") }.getOrDefault(emptyList())
+                    invites = runCatching { api.listMyInvitations() }.getOrDefault(emptyList())
+                    teacherDash = runCatching { api.getTeacherDashboard() }.getOrNull()
+                }
+                DashboardRole.STUDENT -> {
+                    classesRes = lmsRepository.refreshClasses()
+                    archived = runCatching { api.listClasses(status = "ARCHIVED") }.getOrDefault(emptyList())
+                    invites = runCatching { api.listMyInvitations() }.getOrDefault(emptyList())
+                    studentDash = runCatching { api.getStudentDashboard() }.getOrNull()
+                }
             }
 
             classesRes
                 .onSuccess { list ->
+                    val roleCourses = when (activeRole) {
+                        DashboardRole.TEACHER -> list.filter { it.myRole == "TEACHER" || it.myRole == "CO_TEACHER" }
+                        DashboardRole.STUDENT -> list.filter { it.myRole != "TEACHER" && it.myRole != "CO_TEACHER" }
+                        else -> emptyList()
+                    }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        courses = list,
+                        availableRoles = available,
+                        selectedRole = activeRole,
+                        courses = roleCourses,
                         archivedCourses = archived,
                         pendingInvitations = invites,
                         studentDashboard = studentDash,
                         teacherDashboard = teacherDash,
                         adminDashboard = adminDash,
+                        guardianDashboard = guardianDash,
+                        selectedChildId = guardianDash?.selectedChildOverview?.student?.id ?: _uiState.value.selectedChildId,
                         guardianSummaries = guardianList,
                         effectivePermissions = myPerms
                     )
@@ -148,12 +342,15 @@ class HomeViewModel @Inject constructor(
                 .onFailure { err ->
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
+                        availableRoles = available,
+                        selectedRole = activeRole,
                         archivedCourses = archived,
                         pendingInvitations = invites,
                         error = if (_uiState.value.courses.isEmpty()) err.localizedMessage else null,
                         studentDashboard = studentDash,
                         teacherDashboard = teacherDash,
                         adminDashboard = adminDash,
+                        guardianDashboard = guardianDash,
                         guardianSummaries = guardianList,
                         effectivePermissions = myPerms
                     )

@@ -20,6 +20,7 @@ import {
   InstitutionRegistrationMode,
   PlatformSetting,
 } from '../../database/entities/platform-setting.entity';
+import { EmailOtpChallenge } from '../../database/entities/email-otp-challenge.entity';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { verifyFirebaseIdToken } from '../../common/firebase/firebase-admin.util';
@@ -45,6 +46,8 @@ interface MemoryOtpChallenge {
   createdAt: Date;
 }
 
+const EPHEMERAL_DEV_MFA_KEY = crypto.randomBytes(32).toString('hex');
+
 @Injectable()
 export class AuthService implements OnModuleInit {
   private readonly memoryOtpStore: MemoryOtpChallenge[] = [];
@@ -67,25 +70,13 @@ export class AuthService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    if (typeof this.dataSource?.query === 'function') {
-      await this.dataSource
-        .query(`
-          CREATE TABLE IF NOT EXISTS email_otp_challenges (
-            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-            email varchar(255) NOT NULL,
-            purpose varchar(32) NOT NULL,
-            "otpHash" varchar(128) NOT NULL,
-            "verificationTokenHash" varchar(128) NULL,
-            attempts int NOT NULL DEFAULT 0,
-            "expiresAt" timestamptz NOT NULL,
-            "verifiedAt" timestamptz NULL,
-            "usedAt" timestamptz NULL,
-            "createdAt" timestamptz NOT NULL DEFAULT now()
-          );
-          CREATE INDEX IF NOT EXISTS idx_email_otp_lookup ON email_otp_challenges (email, purpose, "createdAt" DESC);
-        `)
-        .catch(() => undefined);
-    }
+    // EmailOtpChallenge persistence is managed directly via Cloud Firestore repository.
+  }
+
+  private getOtpRepo(): Repository<EmailOtpChallenge> | null {
+    return typeof this.dataSource?.getRepository === 'function'
+      ? this.dataSource.getRepository(EmailOtpChallenge)
+      : null;
   }
 
   private hashOtp(email: string, purpose: EmailOtpPurpose, otp: string): string {
@@ -117,7 +108,7 @@ export class AuthService implements OnModuleInit {
       const effective =
         keySecret && keySecret !== jwtAccess
           ? keySecret
-          : 'dev-independent-mfa-encryption-key-32ch';
+          : EPHEMERAL_DEV_MFA_KEY;
       return crypto.createHash('sha256').update(effective).digest();
     }
 
@@ -192,7 +183,7 @@ export class AuthService implements OnModuleInit {
 
     if (platformSettings?.institutionRegistrationMode === InstitutionRegistrationMode.INVITE_ONLY) {
       throw new ForbiddenException(
-        'Public institution registration is disabled. Contact the Platform Super Admin.',
+        'Public institution registration is disabled. Contact an administrator.',
       );
     }
 
@@ -270,7 +261,7 @@ export class AuthService implements OnModuleInit {
       return {
         pendingApproval: true,
         institutionId: institution.id,
-        message: 'Institution registration submitted and awaiting Platform Super Admin approval.',
+        message: 'Institution registration submitted and awaiting administrator approval.',
       };
     }
 
@@ -347,17 +338,15 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('No active SmartClass account found for that email address.');
     }
 
-    const useSql = typeof this.dataSource?.query === 'function';
+    const otpRepo = this.getOtpRepo();
     const now = new Date();
 
-    if (useSql) {
-      const recent = await this.dataSource.query(
-        `SELECT id, "createdAt" FROM email_otp_challenges
-         WHERE email = $1 AND purpose = $2 AND "usedAt" IS NULL
-         ORDER BY "createdAt" DESC LIMIT 1`,
-        [email, purpose],
-      );
-      if (recent?.[0] && now.getTime() - new Date(recent[0].createdAt).getTime() < 30_000) {
+    if (otpRepo) {
+      const recent = await otpRepo.findOne({
+        where: { email, purpose, usedAt: IsNull() },
+        order: { createdAt: 'DESC' },
+      });
+      if (recent && now.getTime() - new Date(recent.createdAt).getTime() < 30_000) {
         throw new BadRequestException('Please wait 30 seconds before requesting another OTP code.');
       }
     } else {
@@ -374,11 +363,20 @@ export class AuthService implements OnModuleInit {
     const expiresAt = new Date(now.getTime() + 10 * 60 * 1000);
     const challengeId = crypto.randomUUID();
 
-    if (useSql) {
-      await this.dataSource.query(
-        `INSERT INTO email_otp_challenges (id, email, purpose, "otpHash", attempts, "expiresAt", "createdAt")
-         VALUES ($1, $2, $3, $4, 0, $5, $6)`,
-        [challengeId, email, purpose, otpHash, expiresAt, now],
+    if (otpRepo) {
+      await otpRepo.save(
+        otpRepo.create({
+          id: challengeId,
+          email,
+          purpose,
+          otpHash,
+          verificationTokenHash: null,
+          attempts: 0,
+          expiresAt,
+          verifiedAt: null,
+          usedAt: null,
+          createdAt: now,
+        }),
       );
     } else {
       this.memoryOtpStore.push({
@@ -418,8 +416,8 @@ export class AuthService implements OnModuleInit {
 
     const allowUnconfigured = this.configService.get<string>('ALLOW_DEV_EMAIL_OTP') === 'true';
     if (!sent && !allowUnconfigured) {
-      if (useSql) {
-        await this.dataSource.query(`DELETE FROM email_otp_challenges WHERE id = $1`, [challengeId]);
+      if (otpRepo) {
+        await otpRepo.delete(challengeId);
       } else {
         const idx = this.memoryOtpStore.findIndex((c) => c.id === challengeId);
         if (idx >= 0) this.memoryOtpStore.splice(idx, 1);
@@ -449,17 +447,13 @@ export class AuthService implements OnModuleInit {
   }
 
   private async validateChallengeOtp(email: string, purpose: EmailOtpPurpose, otp: string): Promise<string> {
-    const useSql = typeof this.dataSource?.query === 'function';
+    const otpRepo = this.getOtpRepo();
     const now = new Date();
-    const challenge = useSql
-      ? (
-          await this.dataSource.query(
-            `SELECT * FROM email_otp_challenges
-             WHERE email = $1 AND purpose = $2 AND "usedAt" IS NULL
-             ORDER BY "createdAt" DESC LIMIT 1`,
-            [email, purpose],
-          )
-        )?.[0]
+    const challenge = otpRepo
+      ? await otpRepo.findOne({
+          where: { email, purpose, usedAt: IsNull() },
+          order: { createdAt: 'DESC' },
+        })
       : [...this.memoryOtpStore].reverse().find((c) => c.email === email && c.purpose === purpose && !c.usedAt);
 
     if (!challenge) {
@@ -476,10 +470,8 @@ export class AuthService implements OnModuleInit {
     const a = Buffer.from(expectedHash, 'hex');
     const b = Buffer.from(String(challenge.otpHash), 'hex');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      if (useSql) {
-        await this.dataSource.query(`UPDATE email_otp_challenges SET attempts = attempts + 1 WHERE id = $1`, [
-          challenge.id,
-        ]);
+      if (otpRepo) {
+        await otpRepo.update(challenge.id, { attempts: Number(challenge.attempts) + 1 });
       } else {
         challenge.attempts += 1;
       }
@@ -497,12 +489,10 @@ export class AuthService implements OnModuleInit {
     const verificationToken = crypto.randomBytes(32).toString('base64url');
     const tokenHash = this.hashToken(verificationToken);
     const now = new Date();
+    const otpRepo = this.getOtpRepo();
 
-    if (typeof this.dataSource?.query === 'function') {
-      await this.dataSource.query(
-        `UPDATE email_otp_challenges SET "verifiedAt" = $1, "verificationTokenHash" = $2 WHERE id = $3`,
-        [now, tokenHash, challengeId],
-      );
+    if (otpRepo) {
+      await otpRepo.update(challengeId, { verifiedAt: now, verificationTokenHash: tokenHash });
     } else {
       const ch = this.memoryOtpStore.find((c) => c.id === challengeId);
       if (ch) {
@@ -538,11 +528,13 @@ export class AuthService implements OnModuleInit {
     }
 
     const now = new Date();
-    if (typeof this.dataSource?.query === 'function') {
-      await this.dataSource.query(
-        `UPDATE email_otp_challenges SET "verifiedAt" = COALESCE("verifiedAt", $1), "usedAt" = $1 WHERE id = $2`,
-        [now, challengeId],
-      );
+    const otpRepo = this.getOtpRepo();
+    if (otpRepo) {
+      const existingCh = await otpRepo.findOne({ where: { id: challengeId } });
+      await otpRepo.update(challengeId, {
+        verifiedAt: existingCh?.verifiedAt ?? now,
+        usedAt: now,
+      });
     } else {
       const ch = this.memoryOtpStore.find((c) => c.id === challengeId);
       if (ch) {
@@ -563,20 +555,21 @@ export class AuthService implements OnModuleInit {
     email: string,
     dto: { emailVerificationToken?: string; emailOtp?: string },
   ): Promise<void> {
-    const useSql = typeof this.dataSource?.query === 'function';
+    const otpRepo = this.getOtpRepo();
     const now = new Date();
 
     if (dto.emailVerificationToken) {
       const tokenHash = this.hashToken(dto.emailVerificationToken);
-      const challenge = useSql
-        ? (
-            await this.dataSource.query(
-              `SELECT * FROM email_otp_challenges
-               WHERE email = $1 AND purpose = $2 AND "verificationTokenHash" = $3 AND "usedAt" IS NULL
-               ORDER BY "createdAt" DESC LIMIT 1`,
-              [email, EmailOtpPurpose.REGISTER, tokenHash],
-            )
-          )?.[0]
+      const challenge = otpRepo
+        ? await otpRepo.findOne({
+            where: {
+              email,
+              purpose: EmailOtpPurpose.REGISTER,
+              verificationTokenHash: tokenHash,
+              usedAt: IsNull(),
+            },
+            order: { createdAt: 'DESC' },
+          })
         : this.memoryOtpStore.find(
             (c) =>
               c.email === email &&
@@ -589,8 +582,8 @@ export class AuthService implements OnModuleInit {
         throw new UnauthorizedException('Email verification token is invalid or expired. Verify your OTP again.');
       }
 
-      if (useSql) {
-        await this.dataSource.query(`UPDATE email_otp_challenges SET "usedAt" = $1 WHERE id = $2`, [now, challenge.id]);
+      if (otpRepo) {
+        await otpRepo.update(challenge.id, { usedAt: now });
       } else {
         challenge.usedAt = now;
       }
@@ -599,11 +592,8 @@ export class AuthService implements OnModuleInit {
 
     if (dto.emailOtp) {
       const challengeId = await this.validateChallengeOtp(email, EmailOtpPurpose.REGISTER, dto.emailOtp);
-      if (useSql) {
-        await this.dataSource.query(
-          `UPDATE email_otp_challenges SET "verifiedAt" = $1, "usedAt" = $1 WHERE id = $2`,
-          [now, challengeId],
-        );
+      if (otpRepo) {
+        await otpRepo.update(challengeId, { verifiedAt: now, usedAt: now });
       } else {
         const ch = this.memoryOtpStore.find((c) => c.id === challengeId);
         if (ch) {
@@ -754,7 +744,25 @@ export class AuthService implements OnModuleInit {
     const roles = await this.userRoleRepo.find({
       where: { userId: user.id, institutionId: user.institutionId },
     });
-    const roleNames = roles.map((r) => r.roleName);
+    const roleNames = roles
+      .map((r) => r.roleName)
+      .filter((r) => (r as string) !== 'PLATFORM_SUPER_ADMIN');
+
+    if (roleNames.length === 0) {
+      await this.auditService.log({
+        institutionId: user.institutionId,
+        actorId: user.id,
+        actorEmail: user.email,
+        eventType: 'DISABLED_ROLE_LOGIN_BLOCKED',
+        resourceType: 'user',
+        resourceId: user.id,
+        details: { actualRoles: roles.map((r) => r.roleName) },
+        ipAddress: options.ip,
+      });
+      throw new ForbiddenException(
+        'This account role is no longer supported. Sign in with a Student, Teacher, Parent, or Admin account.',
+      );
+    }
 
     if (options.expectedRole && !roleNames.includes(options.expectedRole as unknown as RoleName)) {
       await this.auditService.log({
@@ -768,11 +776,11 @@ export class AuthService implements OnModuleInit {
         ipAddress: options.ip,
       });
       throw new ForbiddenException(
-        `This account is assigned ${roleNames.join(', ')}, not ${options.expectedRole}. Select the matching role or Auto.`,
+        `This account is assigned ${roleNames.join(', ')}, not ${options.expectedRole}. Please select the matching role.`,
       );
     }
 
-    if (!roleNames.includes(RoleName.PLATFORM_SUPER_ADMIN) && typeof this.instRepo?.findOne === 'function') {
+    if (typeof this.instRepo?.findOne === 'function') {
       const inst = await this.instRepo.findOne({ where: { id: user.institutionId } });
       if (inst && !inst.isActive) {
         throw new ForbiddenException('Your institution is currently suspended, pending approval, or deactivated');
@@ -794,7 +802,7 @@ export class AuthService implements OnModuleInit {
 
     return this.issueTokensForUser(
       user,
-      roles.map((r) => r.roleName),
+      roleNames,
       options.ip,
       options.deviceName,
     );
@@ -868,8 +876,28 @@ export class AuthService implements OnModuleInit {
 
       const institution = await this.resolveWorkspace(dto.institutionSlug);
 
-      const assignedRole =
-        dto.role === SelfRegisterRole.GUARDIAN ? RoleName.GUARDIAN : RoleName.STUDENT;
+      let assignedRole: RoleName;
+      if (dto.expectedRole === LoginRoleFilter.ADMIN) {
+        const existingAdminCount =
+          typeof this.userRoleRepo.count === 'function'
+            ? await this.userRoleRepo.count({
+                where: { institutionId: institution.id, roleName: RoleName.ADMIN },
+              })
+            : 0;
+        if (existingAdminCount > 0) {
+          throw new ForbiddenException(
+            'No Admin account found for this credential. Contact an existing Admin or select Student, Teacher, or Parent.',
+          );
+        }
+        assignedRole = RoleName.ADMIN;
+      } else {
+        assignedRole =
+          dto.role === SelfRegisterRole.GUARDIAN || dto.expectedRole === LoginRoleFilter.GUARDIAN
+            ? RoleName.GUARDIAN
+            : dto.role === SelfRegisterRole.TEACHER || dto.expectedRole === LoginRoleFilter.TEACHER
+              ? RoleName.TEACHER
+              : RoleName.STUDENT;
+      }
       const accountEmail = email || `${decoded.uid}@phone.smartclass.local`;
       const resolvedName =
         dto.displayName?.trim() ||

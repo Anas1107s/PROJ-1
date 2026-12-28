@@ -75,9 +75,7 @@ export class GuardianService {
   ) {}
 
   async createOrApproveRelationship(user: AuthUser, dto: LinkGuardianDto) {
-    const isAdmin =
-      user.roles.includes(RoleName.ADMIN) ||
-      user.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
+    const isAdmin = user.roles.includes(RoleName.ADMIN);
     if (!isAdmin && !user.roles.includes(RoleName.TEACHER)) {
       // Allow course-level teachers (whose global role may be STUDENT per Classroom model) to be checked by course enrollment
       const teachesAnyCourse = await this.enrollmentRepo.findOne({
@@ -245,9 +243,7 @@ export class GuardianService {
       where: { id: relationshipId, institutionId: user.institutionId },
     });
     if (!rel) throw new NotFoundException('Guardian link request not found');
-    const isAdmin =
-      user.roles.includes(RoleName.ADMIN) ||
-      user.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
+    const isAdmin = user.roles.includes(RoleName.ADMIN);
     if (rel.studentId !== user.id && !isAdmin) {
       throw new ForbiddenException('Only the student or an administrator can grant or revoke guardian consent');
     }

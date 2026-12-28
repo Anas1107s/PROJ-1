@@ -174,51 +174,7 @@ export class RbacController {
   }
 
   /**
-   * Platform Super Admin: list all schools/institutions across the platform.
-   */
-  @Get('platform/institutions')
-  @Roles(RoleName.PLATFORM_SUPER_ADMIN)
-  @RequirePermissions('institutions.create')
-  async listAllInstitutions() {
-    return this.rbacService.listAllInstitutions();
-  }
-
-  /**
-   * Platform Super Admin: create/provision a new institution.
-   */
-  @Post('platform/institutions')
-  @Roles(RoleName.PLATFORM_SUPER_ADMIN)
-  @RequirePermissions('institutions.create')
-  async createInstitution(
-    @CurrentUser() user: AuthUser,
-    @Body() dto: CreateInstitutionPlatformDto,
-    @Req() req: Request,
-  ) {
-    return this.rbacService.createInstitutionAsSuperAdmin(user, dto, req.ip);
-  }
-
-  /**
-   * Platform Super Admin: enable or suspend an institution.
-   */
-  @Patch('platform/institutions/:id/status')
-  @Roles(RoleName.PLATFORM_SUPER_ADMIN)
-  @RequirePermissions('institutions.create')
-  async updateInstitutionStatus(
-    @CurrentUser() user: AuthUser,
-    @Param('id', ParseUUIDPipe) institutionId: string,
-    @Body() dto: UpdateInstitutionStatusDto,
-    @Req() req: Request,
-  ) {
-    return this.rbacService.updateInstitutionStatusAsSuperAdmin(
-      user,
-      institutionId,
-      dto.isActive,
-      req.ip,
-    );
-  }
-
-  /**
-   * Assigns a role securely (School Admin within own institution, Platform Super Admin across institutions).
+   * Assigns a role securely (School Admin within own institution).
    */
   @Post('roles/assign')
   @Roles(RoleName.ADMIN)

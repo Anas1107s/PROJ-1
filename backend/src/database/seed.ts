@@ -1,10 +1,16 @@
 /**
  * Standalone Demonstration Seed Script (NOT imported by application runtime).
+ * Seeds directly into Cloud Firestore (no PostgreSQL/Docker required).
  * Run manually only in local/dev evaluation: npx ts-node src/database/seed.ts
  */
 import 'reflect-metadata';
+import * as dotenv from 'dotenv';
 import * as argon2 from 'argon2';
-import dataSource from '../config/typeorm.config';
+import * as crypto from 'crypto';
+import { encryptClassCode, generateClassCode12, hashClassCode } from '../common/config/class-code.util';
+import { ConfigService } from '@nestjs/config';
+import { getFirestoreClient } from '../common/firebase/firebase-admin.util';
+import { FirestoreDataSource } from '../common/firebase/firestore-orm';
 import { Institution } from './entities/institution.entity';
 import { User } from './entities/user.entity';
 import { UserRole, RoleName } from './entities/user-role.entity';
@@ -14,8 +20,18 @@ import { Topic } from './entities/topic.entity';
 import { Announcement, PostStatus } from './entities/announcement.entity';
 import { Assignment, AssignmentStatus, AssignmentType } from './entities/assignment.entity';
 
+dotenv.config();
+
 async function runSeed() {
-  await dataSource.initialize();
+  const configService = new ConfigService(process.env);
+  const firestore = getFirestoreClient(configService);
+  if (!firestore) {
+    throw new Error(
+      'Cloud Firestore is not configured. Set FIREBASE_SERVICE_ACCOUNT_PATH, FIREBASE_SERVICE_ACCOUNT_BASE64, or FIRESTORE_EMULATOR_HOST in backend/.env.',
+    );
+  }
+  const dataSource = new FirestoreDataSource(() => firestore);
+
   const instRepo = dataSource.getRepository(Institution);
   const userRepo = dataSource.getRepository(User);
   const roleRepo = dataSource.getRepository(UserRole);
@@ -61,15 +77,19 @@ async function runSeed() {
     return u;
   };
 
-  const admin = await ensureUser('admin@demo.edu', 'Demo Administrator', RoleName.ADMIN);
+  await ensureUser('admin@demo.edu', 'Demo Administrator', RoleName.ADMIN);
   const teacher = await ensureUser('teacher@demo.edu', 'Prof. Elena Vance', RoleName.TEACHER);
   const student = await ensureUser('student@demo.edu', 'Aarav Patel', RoleName.STUDENT);
   await ensureUser('guardian@demo.edu', 'Priya Patel (Guardian)', RoleName.GUARDIAN);
 
-  let course = await courseRepo.findOne({ where: { classCode: 'DEMO101' } });
+  const existingCourses = await courseRepo.find({ where: { institutionId: inst.id } });
+  let course = existingCourses.find((c) => c.name === 'Computer Science Foundations') || null;
   if (!course) {
+    const demoId = crypto.randomUUID();
+    const demoCode = generateClassCode12();
     course = await courseRepo.save(
       courseRepo.create({
+        id: demoId,
         institutionId: inst.id,
         ownerId: teacher.id,
         name: 'Computer Science Foundations',
@@ -77,9 +97,12 @@ async function runSeed() {
         subject: 'Computer Science',
         room: 'Lab 204',
         description: 'Demo seeded course for local evaluation.',
-        classCode: 'DEMO101',
+        classCode: null,
+        classCodeHash: hashClassCode(demoCode),
+        classCodeEncrypted: encryptClassCode(demoCode, demoId),
       }),
     );
+    console.log(`Seeded course "${course.name}" with 12-char protected class code: ${demoCode}`);
     await enrollRepo.save(enrollRepo.create({ courseId: course.id, userId: teacher.id, role: EnrollmentRole.TEACHER }));
     await enrollRepo.save(enrollRepo.create({ courseId: course.id, userId: student.id, role: EnrollmentRole.STUDENT }));
 
@@ -110,7 +133,7 @@ async function runSeed() {
     );
   }
 
-  console.log('Seed completed for demo-academy (admin/teacher/student/guardian).');
+  console.log('Seed completed in Cloud Firestore for demo-academy (admin/teacher/student/guardian).');
   await dataSource.destroy();
 }
 

@@ -165,7 +165,7 @@ fun WelcomeOnboardingScreen(
             icon = Icons.Default.Lock,
             paragraphs = listOf(
                 "1. Authorized Institutional Workspace: You agree to access only classes, exams, and educational materials provisioned for your verified role and institution.",
-                "2. Credential & Device Stewardship: Keep your login credentials, TOTP MFA secrets, and 7-character class codes confidential. Active device sessions can be audited and revoked anytime from Settings.",
+                "2. Credential & Device Stewardship: Keep your login credentials, TOTP MFA secrets, and 12-character class codes confidential. Active device sessions can be audited and revoked anytime from Settings.",
                 "3. Academic Auditability & Versioning: Assignment submissions, exam attempts, grading updates, and teacher edit histories are timestamped and securely logged.",
                 "4. Classroom Conduct: Stream posts and class comments must adhere to your school's academic code of conduct; instructors may mute discussions or archive completed courses."
             ),

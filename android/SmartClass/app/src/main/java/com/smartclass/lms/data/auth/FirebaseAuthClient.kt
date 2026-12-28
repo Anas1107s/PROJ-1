@@ -10,6 +10,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -61,13 +62,49 @@ open class FirebaseAuthClient @Inject constructor(
         return GoogleSignIn.getClient(context, gso).signInIntent
     }
 
-    open suspend fun signInWithGoogleIntentResult(data: Intent?): String {
-        val account = GoogleSignIn.getSignedInAccountFromIntent(data).awaitTask()
+    open suspend fun signInWithGoogleIntentResult(
+        data: Intent?,
+        fallbackActivity: Activity? = null
+    ): String {
+        val account = try {
+            GoogleSignIn.getSignedInAccountFromIntent(data).awaitTask()
+        } catch (e: com.google.android.gms.common.api.ApiException) {
+            // If legacy GoogleSignIn hits DEVELOPER_ERROR (10) (e.g. OAuth edge cache / cross-project mismatch),
+            // seamlessly authenticate directly through Firebase's official OAuthProvider("google.com") on quizora-2cc75.
+            if (e.statusCode == 10 && fallbackActivity != null) {
+                return signInWithGoogleWebProvider(fallbackActivity)
+            }
+            if (e.statusCode == 10) {
+                throw IllegalStateException(
+                    "Google Sign-In configuration error (10): Add this device's debug SHA-1 fingerprint to Firebase Console (quizora-2cc75), re-download google-services.json, and rebuild the app."
+                )
+            }
+            throw IllegalStateException("Google Sign-In failed (code ${e.statusCode}): ${e.localizedMessage ?: "Unknown error"}")
+        }
         val googleIdToken = account.idToken
             ?: throw IllegalStateException("Google Sign-In did not return an ID token")
         val credential = GoogleAuthProvider.getCredential(googleIdToken, null)
         val result = auth().signInWithCredential(credential).awaitTask()
         val user = result.user ?: throw IllegalStateException("Firebase Google sign-in returned no user")
+        return user.getIdToken(false).awaitTask().token
+            ?: throw IllegalStateException("Firebase ID token is empty")
+    }
+
+    open suspend fun signInWithGoogleWebProvider(activity: Activity): String {
+        if (!isConfigured()) {
+            throw IllegalStateException("Firebase is not configured yet. Add google-services.json first.")
+        }
+        val pending = auth().pendingAuthResult
+        val authResult = if (pending != null) {
+            pending.awaitTask()
+        } else {
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
+            auth().startActivityForSignInWithProvider(activity, provider).awaitTask()
+        }
+        val user = authResult.user
+            ?: throw IllegalStateException("Firebase Google sign-in returned no user")
         return user.getIdToken(false).awaitTask().token
             ?: throw IllegalStateException("Firebase ID token is empty")
     }

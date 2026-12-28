@@ -26,18 +26,7 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException('Access denied: missing role context');
     }
 
-    const isPlatformSuperAdmin = user.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-    const hasRole = requiredRoles.some((role) => {
-      if (user.roles.includes(role)) {
-        return true;
-      }
-      // Platform Super Admin inherits School Administrator route access,
-      // whereas ADMIN never inherits PLATFORM_SUPER_ADMIN routes.
-      if (role === RoleName.ADMIN && isPlatformSuperAdmin) {
-        return true;
-      }
-      return false;
-    });
+    const hasRole = requiredRoles.some((role) => user.roles.includes(role));
     if (!hasRole) {
       throw new ForbiddenException('Access denied: insufficient privileges');
     }

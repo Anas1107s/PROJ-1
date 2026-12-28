@@ -27,6 +27,8 @@ import { TimetableSlot } from '../../database/entities/timetable-slot.entity';
  * Authentication secrets (`passwordHash`, `tokenHash`, TOTP secrets) remain
  * strictly inside PostgreSQL and are NEVER written to Cloud Firestore.
  */
+const EPHEMERAL_DEV_FIRESTORE_KEY = crypto.randomBytes(32).toString('hex');
+
 @Injectable()
 export class FirestoreDatasetService {
   private readonly logger = new Logger(FirestoreDatasetService.name);
@@ -48,7 +50,7 @@ export class FirestoreDatasetService {
     if (isProd && (!raw || raw.length < 32)) {
       throw new Error('FIRESTORE_ENCRYPTION_KEY or FILE_ENCRYPTION_KEY (>=32 chars) is required in production');
     }
-    const secret = raw || 'dev-only-firestore-dataset-key-change-in-prod!';
+    const secret = raw || EPHEMERAL_DEV_FIRESTORE_KEY;
     return crypto.createHash('sha256').update(secret, 'utf8').digest();
   }
 
@@ -542,7 +544,9 @@ export class FirestoreDatasetService {
             subject: c.subject ?? null,
             room: c.room ?? null,
             description: c.description ?? null,
-            classCode: c.classCode,
+            classCode: null,
+            classCodeHash: c.classCodeHash ?? null,
+            classCodeEncrypted: c.classCodeEncrypted ?? null,
             codeEnabled: c.codeEnabled ?? true,
             status: c.status ?? 'ACTIVE',
             meetingLink: c.meetingLink ?? null,

@@ -1,13 +1,12 @@
 import {
   Injectable, BadRequestException, ForbiddenException,
   NotFoundException, PayloadTooLargeException, Logger,
-  InternalServerErrorException
+  InternalServerErrorException, ServiceUnavailableException
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import * as crypto from 'crypto';
-import * as fs from 'fs';
 import * as path from 'path';
 import * as net from 'net';
 
@@ -45,7 +44,7 @@ const ALLOWED_MIME_TYPES = new Set([
 // EICAR standard antivirus test signature
 const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 const FIRESTORE_CHUNK_SIZE_BYTES = 512 * 1024; // 512 KiB (< 1 MiB Firestore limit even after Base64)
-const ENVELOPE_FORMAT = 'SCENC1';
+const EPHEMERAL_DEV_FILE_KEY = crypto.randomBytes(32).toString('hex');
 
 export interface WrappedDekEnvelope {
   iv: string;
@@ -61,23 +60,11 @@ export interface EncryptedChunkRecord {
   ciphertextBase64: string;
 }
 
-interface DiskEncryptedEnvelope {
-  format: string;
-  algorithm: string;
-  institutionId: string;
-  fileId: string;
-  sha256Hash: string;
-  wrappedDek: WrappedDekEnvelope;
-  chunk: EncryptedChunkRecord;
-}
-
 @Injectable()
 export class FilesService {
   private readonly logger = new Logger(FilesService.name);
-  private readonly storageDir: string;
   private readonly maxFileSize: number;
   private readonly maxChunkedFileSize: number;
-  private readonly firestoreMediaMaxBytes: number;
   private readonly chunkSessions = new Map<string, {
     uploadId: string;
     institutionId: string;
@@ -86,8 +73,7 @@ export class FilesService {
     mimeType: string;
     totalSize: number;
     totalChunks: number;
-    tempDir: string;
-    received: Set<number>;
+    chunks: Map<number, Buffer>;
   }>();
 
   constructor(
@@ -99,17 +85,8 @@ export class FilesService {
     @InjectRepository(AnnouncementAttachment) private readonly annAttRepo: Repository<AnnouncementAttachment>,
     @InjectRepository(Enrollment) private readonly enrollmentRepo: Repository<Enrollment>,
   ) {
-    this.storageDir = path.resolve(
-      this.configService.get<string>('LOCAL_PRIVATE_STORAGE_DIR', './private_storage'),
-    );
-    if (!fs.existsSync(this.storageDir)) {
-      fs.mkdirSync(this.storageDir, { recursive: true });
-    }
     this.maxFileSize = Number(this.configService.get<number>('MAX_FILE_SIZE', 104857600));
     this.maxChunkedFileSize = Number(this.configService.get<number>('MAX_CHUNKED_FILE_SIZE', 524288000));
-    this.firestoreMediaMaxBytes = Number(
-      this.configService.get<number>('FIRESTORE_MEDIA_MAX_BYTES', 10 * 1024 * 1024),
-    );
   }
 
   /**
@@ -134,7 +111,7 @@ export class FilesService {
     const secret =
       rawPrimary && rawPrimary.length >= 16
         ? rawPrimary
-        : 'dev-only-file-envelope-master-key-change-in-prod!';
+        : EPHEMERAL_DEV_FILE_KEY;
     const primary = crypto.createHash('sha256').update(secret, 'utf8').digest();
 
     const rawPrev = this.configService.get<string>('FILE_ENCRYPTION_KEY_PREV');
@@ -394,116 +371,13 @@ export class FilesService {
       throw new BadRequestException(`File rejected by security scanner: ${scanResult.reason}`);
     }
 
-    // Generate unique per-file 256-bit DEK wrapped by independent master FILE_ENCRYPTION_KEY
-    const dek = crypto.randomBytes(32);
-    const wrappedDek = this.wrapDek(dek, user.institutionId, fileId);
-
-    const firestoreEnabled =
-      this.configService.get<string>('FIRESTORE_MEDIA_ENABLED', 'true') !== 'false';
-    const firestore = firestoreEnabled
-      ? getFirestoreClient(this.configService, this.logger)
-      : null;
-
-    let finalStorageKey = `${user.institutionId}/${fileId}.enc`;
-    let storedInFirestore = false;
-
-    if (firestore && file.buffer.length <= this.firestoreMediaMaxBytes) {
-      try {
-        const totalChunks = Math.max(1, Math.ceil(file.buffer.length / FIRESTORE_CHUNK_SIZE_BYTES));
-        const mediaRef = firestore
-          .collection('institutions')
-          .doc(user.institutionId)
-          .collection('media')
-          .doc(fileId);
-
-        const mediaCategory = this.classifyMediaCategory(detectedMime);
-
-        await mediaRef.set({
-          id: fileId,
-          institutionId: user.institutionId,
-          uploadedBy: user.id,
-          originalName: path.basename(file.originalname).slice(0, 500),
-          mimeType: detectedMime,
-          mediaCategory,
-          sizeBytes: file.size,
-          sha256Hash,
-          storageBackend: 'FIRESTORE_E2EE_CHUNKS',
-          encryptionAlgorithm: 'AES-256-GCM-ENVELOPE-DEK',
-          wrappedDek,
-          chunkCount: totalChunks,
-          chunkSizeBytes: FIRESTORE_CHUNK_SIZE_BYTES,
-          createdAt: new Date().toISOString(),
-        });
-
-        let batch = firestore.batch();
-        let batchOps = 0;
-        for (let idx = 0; idx < totalChunks; idx++) {
-          const slice = file.buffer.subarray(
-            idx * FIRESTORE_CHUNK_SIZE_BYTES,
-            (idx + 1) * FIRESTORE_CHUNK_SIZE_BYTES,
-          );
-          const aad = `chunk:${user.institutionId}:${fileId}:${idx}:${sha256Hash}`;
-          const encryptedChunk = this.encryptBufferWithDek(dek, slice, aad, idx);
-          const chunkRef = mediaRef.collection('chunks').doc(String(idx).padStart(6, '0'));
-          batch.set(chunkRef, encryptedChunk);
-          batchOps++;
-          // Keep each Firestore batch under the 10 MiB RPC size limit (~6.8 MiB per 10 x 512 KiB chunks)
-          if (batchOps >= 10 || idx === totalChunks - 1) {
-            await batch.commit();
-            batch = firestore.batch();
-            batchOps = 0;
-          }
-        }
-
-        finalStorageKey = `firestore://${user.institutionId}/${fileId}`;
-        storedInFirestore = true;
-      } catch (err) {
-        this.logger.warn(
-          `Firestore chunk upload failed, falling back to AES-256-GCM encrypted vault: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-
-    if (!storedInFirestore) {
-      // Encrypted vault fallback (always AES-256-GCM envelope encrypted—never plaintext on disk)
-      const aad = `vault:${user.institutionId}:${fileId}:0:${sha256Hash}`;
-      const encryptedPayload = this.encryptBufferWithDek(dek, file.buffer, aad, 0);
-      const envelope: DiskEncryptedEnvelope = {
-        format: ENVELOPE_FORMAT,
-        algorithm: 'AES-256-GCM-ENVELOPE-DEK',
-        institutionId: user.institutionId,
-        fileId,
-        sha256Hash,
-        wrappedDek,
-        chunk: encryptedPayload,
-      };
-      const fullPath = path.resolve(this.storageDir, finalStorageKey);
-      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-      fs.writeFileSync(fullPath, JSON.stringify(envelope), 'utf8');
-
-      // Mirror metadata index in Cloud Firestore when online
-      if (firestore) {
-        await firestore
-          .collection('institutions')
-          .doc(user.institutionId)
-          .collection('media')
-          .doc(fileId)
-          .set({
-            id: fileId,
-            institutionId: user.institutionId,
-            uploadedBy: user.id,
-            originalName: path.basename(file.originalname).slice(0, 500),
-            mimeType: detectedMime,
-            sizeBytes: file.size,
-            sha256Hash,
-            storageBackend: 'ENCRYPTED_VAULT',
-            encryptionAlgorithm: 'AES-256-GCM-ENVELOPE-DEK',
-            storageKey: finalStorageKey,
-            createdAt: new Date().toISOString(),
-          })
-          .catch(() => undefined);
-      }
-    }
+    const storageKey = await this.storeEncryptedInFirestore(user, {
+      fileId,
+      originalName: file.originalname,
+      mimeType: detectedMime,
+      buffer: file.buffer,
+      sha256Hash,
+    });
 
     const fileObj = this.fileRepo.create({
       id: fileId,
@@ -513,7 +387,7 @@ export class FilesService {
       mimeType: detectedMime,
       sizeBytes: file.size,
       sha256Hash,
-      storageKey: finalStorageKey,
+      storageKey,
       status: FileStatus.AVAILABLE,
     });
     await this.fileRepo.save(fileObj);
@@ -528,7 +402,7 @@ export class FilesService {
         originalName: fileObj.originalName,
         sizeBytes: fileObj.sizeBytes,
         sha256Hash,
-        storageBackend: storedInFirestore ? 'FIRESTORE_E2EE_CHUNKS' : 'ENCRYPTED_VAULT',
+        storageBackend: 'FIRESTORE_E2EE_CHUNKS',
       },
     });
 
@@ -542,6 +416,83 @@ export class FilesService {
       status: fileObj.status,
       uploadedAt: fileObj.uploadedAt,
     };
+  }
+
+  /**
+   * Encrypts file bytes with a unique 256-bit DEK wrapped by FILE_ENCRYPTION_KEY
+   * and writes 512 KiB authenticated chunks exclusively into Cloud Firestore.
+   */
+  private async storeEncryptedInFirestore(
+    user: AuthUser,
+    params: {
+      fileId: string;
+      originalName: string;
+      mimeType: string;
+      buffer: Buffer;
+      sha256Hash: string;
+    },
+  ): Promise<string> {
+    const firestoreEnabled =
+      this.configService.get<string>('FIRESTORE_MEDIA_ENABLED', 'true') !== 'false';
+    const firestore = firestoreEnabled
+      ? getFirestoreClient(this.configService, this.logger)
+      : null;
+
+    if (!firestore) {
+      throw new ServiceUnavailableException(
+        'Cloud Firestore storage is required and unavailable. Configure FIREBASE_SERVICE_ACCOUNT_PATH or FIREBASE_SERVICE_ACCOUNT_BASE64.',
+      );
+    }
+
+    const dek = crypto.randomBytes(32);
+    const wrappedDek = this.wrapDek(dek, user.institutionId, params.fileId);
+    const totalChunks = Math.max(1, Math.ceil(params.buffer.length / FIRESTORE_CHUNK_SIZE_BYTES));
+    const mediaRef = firestore
+      .collection('institutions')
+      .doc(user.institutionId)
+      .collection('media')
+      .doc(params.fileId);
+
+    const mediaCategory = this.classifyMediaCategory(params.mimeType);
+
+    await mediaRef.set({
+      id: params.fileId,
+      institutionId: user.institutionId,
+      uploadedBy: user.id,
+      originalName: path.basename(params.originalName).slice(0, 500),
+      mimeType: params.mimeType,
+      mediaCategory,
+      sizeBytes: params.buffer.length,
+      sha256Hash: params.sha256Hash,
+      storageBackend: 'FIRESTORE_E2EE_CHUNKS',
+      encryptionAlgorithm: 'AES-256-GCM-ENVELOPE-DEK',
+      wrappedDek,
+      chunkCount: totalChunks,
+      chunkSizeBytes: FIRESTORE_CHUNK_SIZE_BYTES,
+      createdAt: new Date().toISOString(),
+    });
+
+    let batch = firestore.batch();
+    let batchOps = 0;
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const slice = params.buffer.subarray(
+        idx * FIRESTORE_CHUNK_SIZE_BYTES,
+        (idx + 1) * FIRESTORE_CHUNK_SIZE_BYTES,
+      );
+      const aad = `chunk:${user.institutionId}:${params.fileId}:${idx}:${params.sha256Hash}`;
+      const encryptedChunk = this.encryptBufferWithDek(dek, slice, aad, idx);
+      const chunkRef = mediaRef.collection('chunks').doc(String(idx).padStart(6, '0'));
+      batch.set(chunkRef, encryptedChunk);
+      batchOps++;
+      // Keep each Firestore batch under the 10 MiB RPC size limit (~6.8 MiB per 10 x 512 KiB chunks)
+      if (batchOps >= 10 || idx === totalChunks - 1) {
+        await batch.commit();
+        batch = firestore.batch();
+        batchOps = 0;
+      }
+    }
+
+    return `firestore://${user.institutionId}/${params.fileId}`;
   }
 
   /**
@@ -628,16 +579,10 @@ export class FilesService {
       throw new ForbiddenException('Access denied: you are not authorized to access this file');
     }
 
-    let fullPath = '';
-    if (!fileObj.storageKey.startsWith('firestore://')) {
-      const storageRoot = path.resolve(this.storageDir);
-      fullPath = path.resolve(storageRoot, fileObj.storageKey);
-      if (!fullPath.startsWith(storageRoot + path.sep)) {
-        throw new ForbiddenException('Invalid file storage key path');
-      }
-      if (!fs.existsSync(fullPath)) {
-        throw new NotFoundException('File payload missing from storage');
-      }
+    if (!fileObj.storageKey.startsWith(`firestore://${fileObj.institutionId}/`)) {
+      throw new ForbiddenException(
+        'Invalid file storage key: local filesystem storage is disabled; files must be stored in Cloud Firestore',
+      );
     }
 
     await this.auditService.log({
@@ -648,66 +593,51 @@ export class FilesService {
       resourceId: fileId,
     });
 
-    return { fileObj, fullPath };
+    return { fileObj, fullPath: '' };
   }
 
   /**
-   * Authorizes download, fetches encrypted chunks from Cloud Firestore or AES-256-GCM vault,
+   * Authorizes download, fetches encrypted chunks from Cloud Firestore,
    * unwraps the per-file DEK, decrypts in memory, and verifies SHA-256 integrity.
    */
   async getAuthorizedFilePayload(
     fileId: string,
     user: AuthUser,
   ): Promise<{ fileObj: FileObject; buffer: Buffer }> {
-    const { fileObj, fullPath } = await this.getAuthorizedFile(fileId, user);
+    const { fileObj } = await this.getAuthorizedFile(fileId, user);
 
-    let buffer: Buffer;
-    if (fileObj.storageKey.startsWith('firestore://')) {
-      const firestore = getFirestoreClient(this.configService, this.logger);
-      if (!firestore) {
-        throw new InternalServerErrorException('Cloud Firestore client unavailable');
-      }
-      const keyTargetId = fileObj.storageKey.split('/').pop() || fileObj.id;
-      const mediaRef = firestore
-        .collection('institutions')
-        .doc(fileObj.institutionId)
-        .collection('media')
-        .doc(keyTargetId);
-
-      const metaSnap = await mediaRef.get();
-      const meta = metaSnap.data() as
-        | { wrappedDek: WrappedDekEnvelope; chunkCount: number; sha256Hash: string }
-        | undefined;
-      if (!metaSnap.exists || !meta?.wrappedDek) {
-        throw new NotFoundException('Encrypted media record missing in Cloud Firestore');
-      }
-
-      const dek = this.unwrapDek(meta.wrappedDek, fileObj.institutionId, keyTargetId);
-      const chunksSnap = await mediaRef.collection('chunks').orderBy('index', 'asc').get();
-      if (chunksSnap.size !== meta.chunkCount) {
-        throw new InternalServerErrorException('Encrypted chunk count mismatch in Cloud Firestore');
-      }
-
-      const decryptedParts: Buffer[] = [];
-      for (const doc of chunksSnap.docs) {
-        const chunk = doc.data() as EncryptedChunkRecord;
-        const expectedAad = `chunk:${fileObj.institutionId}:${keyTargetId}:${chunk.index}:${fileObj.sha256Hash}`;
-        decryptedParts.push(this.decryptBufferWithDek(dek, chunk, expectedAad));
-      }
-      buffer = Buffer.concat(decryptedParts);
-    } else {
-      const raw = fs.readFileSync(fullPath);
-      const prefixStr = raw.subarray(0, 64).toString('utf8');
-      if (prefixStr.includes(`"format":"${ENVELOPE_FORMAT}"`)) {
-        const envelope = JSON.parse(raw.toString('utf8')) as DiskEncryptedEnvelope;
-        const dek = this.unwrapDek(envelope.wrappedDek, envelope.institutionId, envelope.fileId);
-        const expectedAad = `vault:${envelope.institutionId}:${envelope.fileId}:0:${envelope.sha256Hash}`;
-        buffer = this.decryptBufferWithDek(dek, envelope.chunk, expectedAad);
-      } else {
-        // Legacy unencrypted file fallback
-        buffer = raw;
-      }
+    const firestore = getFirestoreClient(this.configService, this.logger);
+    if (!firestore) {
+      throw new ServiceUnavailableException('Cloud Firestore client unavailable');
     }
+    const keyTargetId = fileObj.storageKey.split('/').pop() || fileObj.id;
+    const mediaRef = firestore
+      .collection('institutions')
+      .doc(fileObj.institutionId)
+      .collection('media')
+      .doc(keyTargetId);
+
+    const metaSnap = await mediaRef.get();
+    const meta = metaSnap.data() as
+      | { wrappedDek: WrappedDekEnvelope; chunkCount: number; sha256Hash: string }
+      | undefined;
+    if (!metaSnap.exists || !meta?.wrappedDek) {
+      throw new NotFoundException('Encrypted media record missing in Cloud Firestore');
+    }
+
+    const dek = this.unwrapDek(meta.wrappedDek, fileObj.institutionId, keyTargetId);
+    const chunksSnap = await mediaRef.collection('chunks').orderBy('index', 'asc').get();
+    if (chunksSnap.size !== meta.chunkCount) {
+      throw new InternalServerErrorException('Encrypted chunk count mismatch in Cloud Firestore');
+    }
+
+    const decryptedParts: Buffer[] = [];
+    for (const doc of chunksSnap.docs) {
+      const chunk = doc.data() as EncryptedChunkRecord;
+      const expectedAad = `chunk:${fileObj.institutionId}:${keyTargetId}:${chunk.index}:${fileObj.sha256Hash}`;
+      decryptedParts.push(this.decryptBufferWithDek(dek, chunk, expectedAad));
+    }
+    const buffer = Buffer.concat(decryptedParts);
 
     const digest = crypto.createHash('sha256').update(buffer).digest('hex');
     if (fileObj.sha256Hash && digest !== fileObj.sha256Hash) {
@@ -745,12 +675,6 @@ export class FilesService {
           batch.delete(mediaRef);
           await batch.commit().catch(() => undefined);
         }
-      }
-    } else {
-      const storageRoot = path.resolve(this.storageDir);
-      const fullPath = path.resolve(storageRoot, fileObj.storageKey);
-      if (fullPath.startsWith(storageRoot + path.sep) && fs.existsSync(fullPath)) {
-        fs.unlinkSync(fullPath);
       }
     }
     return { deleted: true };
@@ -843,8 +767,6 @@ export class FilesService {
       throw new BadRequestException('totalChunks must be between 1 and 1024');
     }
     const uploadId = crypto.randomUUID();
-    const tempDir = path.resolve(this.storageDir, '.chunk_tmp', uploadId);
-    fs.mkdirSync(tempDir, { recursive: true });
     this.chunkSessions.set(uploadId, {
       uploadId,
       institutionId: user.institutionId,
@@ -853,8 +775,7 @@ export class FilesService {
       mimeType: input.mimeType || 'application/octet-stream',
       totalSize: input.totalSize,
       totalChunks: input.totalChunks,
-      tempDir,
-      received: new Set<number>(),
+      chunks: new Map<number, Buffer>(),
     });
     return { uploadId, totalChunks: input.totalChunks, maxBytes: this.maxChunkedFileSize };
   }
@@ -867,9 +788,8 @@ export class FilesService {
     if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= sess.totalChunks) {
       throw new BadRequestException('Invalid chunk index');
     }
-    fs.writeFileSync(path.join(sess.tempDir, `${String(chunkIndex).padStart(6, '0')}.part`), buffer);
-    sess.received.add(chunkIndex);
-    return { uploadId, chunkIndex, receivedCount: sess.received.size, totalChunks: sess.totalChunks };
+    sess.chunks.set(chunkIndex, buffer);
+    return { uploadId, chunkIndex, receivedCount: sess.chunks.size, totalChunks: sess.totalChunks };
   }
 
   async completeChunkedUpload(user: AuthUser, uploadId: string) {
@@ -877,16 +797,19 @@ export class FilesService {
     if (!sess || sess.institutionId !== user.institutionId || sess.userId !== user.id) {
       throw new NotFoundException('Chunked upload session not found');
     }
-    if (sess.received.size !== sess.totalChunks) {
-      throw new BadRequestException(`Missing chunks: got ${sess.received.size}/${sess.totalChunks}`);
+    if (sess.chunks.size !== sess.totalChunks) {
+      throw new BadRequestException(`Missing chunks: got ${sess.chunks.size}/${sess.totalChunks}`);
     }
     const parts: Buffer[] = [];
     for (let i = 0; i < sess.totalChunks; i++) {
-      parts.push(fs.readFileSync(path.join(sess.tempDir, `${String(i).padStart(6, '0')}.part`)));
+      parts.push(sess.chunks.get(i)!);
     }
     const assembled = Buffer.concat(parts);
-    fs.rmSync(sess.tempDir, { recursive: true, force: true });
     this.chunkSessions.delete(uploadId);
+
+    if (assembled.length > this.maxChunkedFileSize) {
+      throw new PayloadTooLargeException(`Assembled upload exceeds ${this.maxChunkedFileSize} bytes`);
+    }
 
     const detectedMime = this.inspectMagicBytes(assembled, sess.mimeType, sess.originalName);
     if (!ALLOWED_MIME_TYPES.has(detectedMime)) {
@@ -899,27 +822,13 @@ export class FilesService {
 
     const fileId = crypto.randomUUID();
     const sha256Hash = crypto.createHash('sha256').update(assembled).digest('hex');
-    const dek = crypto.randomBytes(32);
-    const wrappedDek = this.wrapDek(dek, user.institutionId, fileId);
-    const finalStorageKey = `${user.institutionId}/${fileId}.enc`;
-    const encryptedPayload = this.encryptBufferWithDek(
-      dek,
-      assembled,
-      `vault:${user.institutionId}:${fileId}:0:${sha256Hash}`,
-      0,
-    );
-    const envelope: DiskEncryptedEnvelope = {
-      format: ENVELOPE_FORMAT,
-      algorithm: 'AES-256-GCM-ENVELOPE-DEK',
-      institutionId: user.institutionId,
+    const finalStorageKey = await this.storeEncryptedInFirestore(user, {
       fileId,
+      originalName: sess.originalName,
+      mimeType: detectedMime,
+      buffer: assembled,
       sha256Hash,
-      wrappedDek,
-      chunk: encryptedPayload,
-    };
-    const fullPath = path.resolve(this.storageDir, finalStorageKey);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, JSON.stringify(envelope), 'utf8');
+    });
 
     const fileObj = this.fileRepo.create({
       id: fileId,
@@ -933,6 +842,20 @@ export class FilesService {
       status: FileStatus.AVAILABLE,
     });
     await this.fileRepo.save(fileObj);
+
+    await this.auditService.log({
+      institutionId: user.institutionId,
+      actorId: user.id,
+      eventType: 'FILE_UPLOADED',
+      resourceType: 'file_object',
+      resourceId: fileObj.id,
+      details: {
+        originalName: fileObj.originalName,
+        sizeBytes: fileObj.sizeBytes,
+        sha256Hash,
+        storageBackend: 'FIRESTORE_E2EE_CHUNKS',
+      },
+    });
 
     return {
       id: fileObj.id,

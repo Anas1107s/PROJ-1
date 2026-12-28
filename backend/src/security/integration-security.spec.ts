@@ -19,7 +19,6 @@ import { SubmissionsController } from '../modules/submissions/submissions.contro
 import { FilesService } from '../modules/files/files.service';
 import { AdminController } from '../modules/admin/admin.controller';
 import { SchoolAdminWorkspaceService } from '../modules/admin/school-admin.service';
-import { SuperAdminController } from '../modules/super-admin/super-admin.controller';
 import { UpdateProfileDto } from '../modules/users/users.service';
 import { RoleName } from '../database/entities/user-role.entity';
 import { EnrollmentRole } from '../database/entities/enrollment.entity';
@@ -64,11 +63,10 @@ function makeHttpContext(
   } as unknown as ExecutionContext;
 }
 
-describe('Complete Integration & 12-Vector Security Test Suite across All 5 Roles', () => {
+describe('Complete Integration & 12-Vector Security Test Suite across All 4 Roles', () => {
   const instA = '11111111-1111-4111-8111-111111111111';
   const instB = '22222222-2222-4222-8222-222222222222';
 
-  const superAdmin = makeAuthUser('super-admin-1', instA, [RoleName.PLATFORM_SUPER_ADMIN]);
   const adminA = makeAuthUser('admin-a', instA, [RoleName.ADMIN]);
   const adminB = makeAuthUser('admin-b', instB, [RoleName.ADMIN]);
   const teacherA = makeAuthUser('teacher-a', instA, [RoleName.TEACHER]);
@@ -77,19 +75,18 @@ describe('Complete Integration & 12-Vector Security Test Suite across All 5 Role
   const parentA = makeAuthUser('parent-a', instA, [RoleName.GUARDIAN]);
   const outsiderB = makeAuthUser('student-b', instB, [RoleName.STUDENT]);
 
-  it('verifies all 5 canonical roles exist with distinct centralized RBAC permissions and hierarchy', () => {
+  it('verifies roles stop at ADMIN (no PLATFORM_SUPER_ADMIN) with distinct RBAC permissions', () => {
     const roleCodes = SYSTEM_ROLE_DEFINITIONS.map((r) => r.code);
     expect(roleCodes).toEqual(
       expect.arrayContaining([
-        RoleName.PLATFORM_SUPER_ADMIN,
         RoleName.ADMIN,
         RoleName.TEACHER,
         RoleName.STUDENT,
         RoleName.GUARDIAN,
       ]),
     );
-    expect(DEFAULT_ROLE_PERMISSIONS[RoleName.PLATFORM_SUPER_ADMIN]).toContain('institutions.create');
-    expect(DEFAULT_ROLE_PERMISSIONS[RoleName.ADMIN]).not.toContain('institutions.create');
+    expect(roleCodes as string[]).not.toContain('PLATFORM_SUPER_ADMIN');
+    expect(DEFAULT_ROLE_PERMISSIONS[RoleName.ADMIN]).toContain('permissions.manage');
     expect(DEFAULT_ROLE_PERMISSIONS[RoleName.TEACHER]).not.toContain('permissions.manage');
     expect(DEFAULT_ROLE_PERMISSIONS[RoleName.STUDENT]).not.toContain('classrooms.create');
     expect(DEFAULT_ROLE_PERMISSIONS[RoleName.STUDENT]).not.toContain('assignments.evaluate');
@@ -218,11 +215,6 @@ describe('Complete Integration & 12-Vector Security Test Suite across All 5 Role
     );
     const ctx = makeHttpContext(adminA, {}, {}, { courseId: 'c-instB' });
     await expect(courseGuard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
-
-    // SuperAdmin cannot be locked out across institutions, Admin cannot touch SuperAdmin routes
-    const rolesGuard = new RolesGuard(new Reflector());
-    const saCtx = makeHttpContext(adminA, SuperAdminController.prototype.getDashboard, SuperAdminController);
-    expect(() => rolesGuard.canActivate(saCtx)).toThrow(ForbiddenException);
   });
 
   it('8. Student attempts to access Administrator dashboard -> Rejected', async () => {
@@ -334,7 +326,7 @@ describe('Complete Integration & 12-Vector Security Test Suite across All 5 Role
       }),
     ).rejects.toThrow(ForbiddenException);
 
-    // School Admin cannot override Platform Super Admin global restrictions
+    // School Admin cannot override global platform restrictions
     const workspaceSvc = new SchoolAdminWorkspaceService(
       {} as any,
       { findOne: jest.fn(async () => ({ id: instA, name: 'Alpha', slug: 'alpha', settings: {} })) } as any,

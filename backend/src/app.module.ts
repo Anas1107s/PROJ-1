@@ -1,6 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
@@ -28,9 +27,8 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { TimetableModule } from './modules/timetable/timetable.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { RbacModule } from './modules/rbac/rbac.module';
-import { SuperAdminModule } from './modules/super-admin/super-admin.module';
 import { FirebaseModule } from './common/firebase/firebase.module';
-import { getDatabaseConfig } from './config/database.config';
+import { FirestoreDatabaseModule } from './common/firebase/firestore-database.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { SecurityModule } from './security/security.module';
 import { SecureEnvelopeMiddleware } from './security/secure-envelope.middleware';
@@ -44,11 +42,7 @@ import { RedisThrottlerStorage } from './common/redis/redis-throttler.storage';
       envFilePath: '.env',
       expandVariables: true,
     }),
-    TypeOrmModule.forRootAsync({
-      imports: [ConfigModule],
-      useFactory: getDatabaseConfig,
-      inject: [ConfigService],
-    }),
+    FirestoreDatabaseModule.forRoot(),
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -66,7 +60,6 @@ import { RedisThrottlerStorage } from './common/redis/redis-throttler.storage';
     ScheduleModule.forRoot(),
     AuditModule,
     RbacModule,
-    SuperAdminModule,
     FirebaseModule,
     SecurityModule,
     NotificationsModule,

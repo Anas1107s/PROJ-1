@@ -105,6 +105,7 @@ class AuthRepository private constructor(
     }
 
     suspend fun loginWithGoogleResult(
+        activity: Activity? = null,
         data: Intent?,
         institutionSlug: String? = null,
         role: String = "STUDENT",
@@ -113,7 +114,7 @@ class AuthRepository private constructor(
         return try {
             val client = firebaseAuthClient
                 ?: return AuthResult.Error("Firebase client unavailable")
-            val idToken = client.signInWithGoogleIntentResult(data)
+            val idToken = client.signInWithGoogleIntentResult(data, fallbackActivity = activity)
             exchangeFirebaseIdToken(
                 idToken = idToken,
                 institutionSlug = institutionSlug?.trim()?.takeIf { it.isNotEmpty() } ?: "smartclass-workspace",

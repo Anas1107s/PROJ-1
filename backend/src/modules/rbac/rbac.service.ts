@@ -170,6 +170,23 @@ export class RbacService implements OnModuleInit {
       }
     }
 
+    // Remove any legacy PLATFORM_SUPER_ADMIN role, assignments, and platform.* permissions
+    const legacyRole = await this.roleRepo.findOne({ where: { code: 'PLATFORM_SUPER_ADMIN' } });
+    if (legacyRole) {
+      await this.rolePermRepo.delete({ roleId: legacyRole.id });
+      await this.roleRepo.delete(legacyRole.id);
+    }
+    if (typeof this.userRoleRepo?.delete === 'function') {
+      await this.userRoleRepo.delete({ roleName: 'PLATFORM_SUPER_ADMIN' as any });
+    }
+    const allPerms = await this.permissionRepo.find();
+    for (const lp of allPerms) {
+      if (lp.code.startsWith('platform.') || lp.code === 'institutions.create') {
+        await this.rolePermRepo.delete({ permissionId: lp.id });
+        await this.permissionRepo.delete(lp.id);
+      }
+    }
+
     this.permissionCache.clear();
   }
 
@@ -227,8 +244,7 @@ export class RbacService implements OnModuleInit {
       }
     }
 
-    // Platform Super Admin cannot be restricted by tenant-level overrides
-    if (institutionId && roleCode !== RoleName.PLATFORM_SUPER_ADMIN) {
+    if (institutionId) {
       const overrideRows = await this.rolePermRepo.find({
         where: { roleId: role.id, institutionId },
         relations: { permission: true },
@@ -315,7 +331,6 @@ export class RbacService implements OnModuleInit {
 
   /**
    * Scope check #1: Institution boundary isolation.
-   * Only PLATFORM_SUPER_ADMIN can cross institution boundaries.
    */
   async assertInstitutionScope(
     actor: AuthUser,
@@ -323,10 +338,6 @@ export class RbacService implements OnModuleInit {
     contextLabel = 'institution_resource',
     ipAddress?: string | null,
   ): Promise<void> {
-    if (actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN)) {
-      return;
-    }
-
     if (!targetInstitutionId || actor.institutionId !== targetInstitutionId) {
       await this.safeAuditLog({
         institutionId: actor.institutionId,
@@ -347,7 +358,6 @@ export class RbacService implements OnModuleInit {
    * - Teacher / Co-Teacher: can access/manage assigned/owned classrooms only.
    * - Student: can access enrolled classrooms only (and never manage).
    * - School Admin: own institution classrooms only.
-   * - Platform Super Admin: platform-wide.
    */
   async assertClassroomScope(
     actor: AuthUser,
@@ -361,10 +371,7 @@ export class RbacService implements OnModuleInit {
 
     await this.assertInstitutionScope(actor, course.institutionId, 'classroom', options.ipAddress);
 
-    if (
-      actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN) ||
-      actor.roles.includes(RoleName.ADMIN)
-    ) {
+    if (actor.roles.includes(RoleName.ADMIN)) {
       return { course, enrollment: null };
     }
 
@@ -417,7 +424,6 @@ export class RbacService implements OnModuleInit {
    * - Teacher/Co-Teacher: students enrolled in teacher's classroom only.
    * - Student: self only.
    * - School Admin: students in own institution only.
-   * - Platform Super Admin: platform-wide.
    */
   async assertStudentRecordScope(
     actor: AuthUser,
@@ -431,11 +437,7 @@ export class RbacService implements OnModuleInit {
 
     await this.assertInstitutionScope(actor, student.institutionId, 'student_record', ipAddress);
 
-    if (
-      actor.id === studentId ||
-      actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN) ||
-      actor.roles.includes(RoleName.ADMIN)
-    ) {
+    if (actor.id === studentId || actor.roles.includes(RoleName.ADMIN)) {
       return student;
     }
 
@@ -540,35 +542,33 @@ export class RbacService implements OnModuleInit {
       relations: { permission: true },
     });
 
-    const isSuperAdmin = actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-
     const matrix = await Promise.all(
-      roles.map(async (role) => {
-        const defaults = allDefaults
-          .filter((rp) => rp.roleId === role.id && rp.granted && rp.permission?.code)
-          .map((rp) => rp.permission.code)
-          .sort();
-        const overrides = allOverrides.filter((rp) => rp.roleId === role.id);
-        const effective = Array.from(
-          await this.getEffectivePermissionsForRole(targetInstitutionId, role.code),
-        ).sort();
+      roles
+        .filter((role) => role.code !== 'PLATFORM_SUPER_ADMIN')
+        .map(async (role) => {
+          const defaults = allDefaults
+            .filter((rp) => rp.roleId === role.id && rp.granted && rp.permission?.code)
+            .map((rp) => rp.permission.code)
+            .sort();
+          const overrides = allOverrides.filter((rp) => rp.roleId === role.id);
+          const effective = Array.from(
+            await this.getEffectivePermissionsForRole(targetInstitutionId, role.code),
+          ).sort();
 
-        const isCustomizable =
-          role.code !== RoleName.PLATFORM_SUPER_ADMIN &&
-          (isSuperAdmin ||
-            (role.code !== RoleName.ADMIN && !actor.roles.includes(role.code as RoleName)));
+          const isCustomizable =
+            role.code !== RoleName.ADMIN && !actor.roles.includes(role.code as RoleName);
 
-        return {
-          code: role.code,
-          displayName: role.displayName,
-          description: role.description,
-          scopeLevel: role.scopeLevel,
-          isCustomizable,
-          defaultPermissions: defaults,
-          effectivePermissions: effective,
-          overridesCount: overrides.length,
-        };
-      }),
+          return {
+            code: role.code,
+            displayName: role.displayName,
+            description: role.description,
+            scopeLevel: role.scopeLevel,
+            isCustomizable,
+            defaultPermissions: defaults,
+            effectivePermissions: effective,
+            overridesCount: overrides.length,
+          };
+        }),
     );
 
     return {
@@ -600,25 +600,8 @@ export class RbacService implements OnModuleInit {
       throw new NotFoundException(`Role ${roleCode} not found`);
     }
 
-    const isSuperAdmin = actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-
-    // Anti-escalation Rule 1: Never allow modifying PLATFORM_SUPER_ADMIN via tenant override
-    if (role.code === RoleName.PLATFORM_SUPER_ADMIN) {
-      await this.safeAuditLog({
-        institutionId: actor.institutionId,
-        actorId: actor.id,
-        actorEmail: actor.email,
-        eventType: 'RBAC_ESCALATION_BLOCKED',
-        resourceType: 'role',
-        resourceId: role.code,
-        details: { reason: 'Attempt to alter PLATFORM_SUPER_ADMIN permissions' },
-        ipAddress,
-      });
-      throw new ForbiddenException('Platform Super Admin permissions cannot be modified');
-    }
-
-    // Anti-escalation Rule 2: Prevent self-privilege escalation (actor modifying their own role or ADMIN without super-admin)
-    if (!isSuperAdmin && (actor.roles.includes(role.code as RoleName) || role.code === RoleName.ADMIN)) {
+    // Prevent self-privilege escalation (actor modifying their own role or ADMIN role)
+    if (actor.roles.includes(role.code as RoleName) || role.code === RoleName.ADMIN) {
       await this.safeAuditLog({
         institutionId: actor.institutionId,
         actorId: actor.id,
@@ -751,11 +734,7 @@ export class RbacService implements OnModuleInit {
       throw new NotFoundException(`Role ${roleCode} not found`);
     }
 
-    const isSuperAdmin = actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-    if (
-      role.code === RoleName.PLATFORM_SUPER_ADMIN ||
-      (!isSuperAdmin && (actor.roles.includes(role.code as RoleName) || role.code === RoleName.ADMIN))
-    ) {
+    if (actor.roles.includes(role.code as RoleName) || role.code === RoleName.ADMIN) {
       throw new ForbiddenException(
         'Access denied: you cannot reset permissions for this role',
       );
@@ -818,23 +797,6 @@ export class RbacService implements OnModuleInit {
       throw new ForbiddenException('Privilege escalation denied: cannot assign roles to yourself');
     }
 
-    const isSuperAdmin = actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-    if (role === RoleName.PLATFORM_SUPER_ADMIN && !isSuperAdmin) {
-      await this.safeAuditLog({
-        institutionId: actor.institutionId,
-        actorId: actor.id,
-        actorEmail: actor.email,
-        eventType: 'RBAC_ESCALATION_BLOCKED',
-        resourceType: 'user_role',
-        resourceId: targetUserId,
-        details: { reason: 'Non-super-admin attempted to grant PLATFORM_SUPER_ADMIN' },
-        ipAddress,
-      });
-      throw new ForbiddenException(
-        'Privilege escalation denied: only Platform Super Admin can assign Platform Super Admin',
-      );
-    }
-
     const target = await this.userRepo.findOne({ where: { id: targetUserId } });
     if (!target) {
       throw new NotFoundException('Target user not found');
@@ -842,7 +804,7 @@ export class RbacService implements OnModuleInit {
 
     const effectiveInstId = requestedInstitutionId || target.institutionId;
     await this.assertInstitutionScope(actor, effectiveInstId, 'assign_role', ipAddress);
-    if (target.institutionId !== effectiveInstId && !isSuperAdmin) {
+    if (target.institutionId !== effectiveInstId) {
       throw new ForbiddenException('Cannot assign role across institution boundaries');
     }
 
@@ -886,15 +848,8 @@ export class RbacService implements OnModuleInit {
     requestedInstitutionId?: string,
     ipAddress?: string | null,
   ) {
-    if (targetUserId === actor.id && (role === RoleName.ADMIN || role === RoleName.PLATFORM_SUPER_ADMIN)) {
+    if (targetUserId === actor.id && role === RoleName.ADMIN) {
       throw new BadRequestException('Cannot revoke your own administrative role');
-    }
-
-    const isSuperAdmin = actor.roles.includes(RoleName.PLATFORM_SUPER_ADMIN);
-    if (role === RoleName.PLATFORM_SUPER_ADMIN && !isSuperAdmin) {
-      throw new ForbiddenException(
-        'Privilege escalation denied: only Platform Super Admin can revoke Platform Super Admin',
-      );
     }
 
     const target = await this.userRepo.findOne({ where: { id: targetUserId } });
@@ -929,76 +884,6 @@ export class RbacService implements OnModuleInit {
     });
 
     return { message: 'Role revoked and active sessions invalidated', userId: targetUserId, role };
-  }
-
-  /**
-   * Platform Super Admin: manage institutions across the platform.
-   */
-  async listAllInstitutions() {
-    return this.institutionRepo.find({ order: { createdAt: 'DESC' } });
-  }
-
-  async createInstitutionAsSuperAdmin(
-    actor: AuthUser,
-    dto: { name: string; slug: string; domain?: string },
-    ipAddress?: string | null,
-  ) {
-    const cleanSlug = dto.slug.trim().toLowerCase();
-    const existing = await this.institutionRepo.findOne({ where: { slug: cleanSlug } });
-    if (existing) {
-      throw new ConflictException(`Institution slug "${cleanSlug}" already exists`);
-    }
-
-    const institution = await this.institutionRepo.save(
-      this.institutionRepo.create({
-        name: dto.name.trim(),
-        slug: cleanSlug,
-        domain: dto.domain?.trim() || undefined,
-        isActive: true,
-        settings: {},
-      }),
-    );
-
-    await this.safeAuditLog({
-      institutionId: institution.id,
-      actorId: actor.id,
-      actorEmail: actor.email,
-      eventType: 'PLATFORM_INSTITUTION_CREATED',
-      resourceType: 'institution',
-      resourceId: institution.id,
-      details: { name: institution.name, slug: institution.slug, domain: institution.domain || null },
-      ipAddress,
-    });
-
-    return institution;
-  }
-
-  async updateInstitutionStatusAsSuperAdmin(
-    actor: AuthUser,
-    institutionId: string,
-    isActive: boolean,
-    ipAddress?: string | null,
-  ) {
-    const institution = await this.institutionRepo.findOne({ where: { id: institutionId } });
-    if (!institution) {
-      throw new NotFoundException('Institution not found');
-    }
-
-    institution.isActive = isActive;
-    const saved = await this.institutionRepo.save(institution);
-
-    await this.safeAuditLog({
-      institutionId: saved.id,
-      actorId: actor.id,
-      actorEmail: actor.email,
-      eventType: 'PLATFORM_INSTITUTION_STATUS_UPDATED',
-      resourceType: 'institution',
-      resourceId: saved.id,
-      details: { isActive },
-      ipAddress,
-    });
-
-    return saved;
   }
 
   private async safeAuditLog(params: {

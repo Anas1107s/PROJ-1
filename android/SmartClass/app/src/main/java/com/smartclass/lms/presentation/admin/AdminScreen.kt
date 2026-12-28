@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,6 +26,8 @@ import com.smartclass.lms.data.api.toReadableMessage
 import com.smartclass.lms.data.api.validateEmailError
 import com.smartclass.lms.presentation.common.*
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -44,9 +48,29 @@ class AdminViewModel @Inject constructor(
     val rbacMatrix = MutableStateFlow(RbacRoleMatrixResponseDto())
     val commOverview = MutableStateFlow(AdminCommunicationOverviewDto())
     val reports = MutableStateFlow(AdminReportsDto())
+    val financials = MutableStateFlow(AdminFinancialsResponseDto())
     val settings = MutableStateFlow(AdminInstitutionSettingsDto())
     val auditEvents = MutableStateFlow<List<AuditEventDto>>(emptyList())
     val feedback = MutableStateFlow<String?>(null)
+    val userSearchQuery = MutableStateFlow("")
+    private var userSearchJob: Job? = null
+
+    fun searchUsers(query: String, roleFilter: String) {
+        userSearchQuery.value = query
+        userSearchJob?.cancel()
+        userSearchJob = viewModelScope.launch {
+            delay(220)
+            val roleParam = if (roleFilter == "ALL" || roleFilter == "PENDING") null else roleFilter
+            val approvalParam = if (roleFilter == "PENDING") "PENDING" else null
+            users.value = runCatching {
+                api.listAdminUsers(
+                    search = query.trim().ifBlank { null },
+                    role = roleParam,
+                    approvalStatus = approvalParam
+                ).items
+            }.getOrDefault(users.value)
+        }
+    }
 
     fun loadAll() {
         viewModelScope.launch {
@@ -62,6 +86,7 @@ class AdminViewModel @Inject constructor(
             rbacMatrix.value = runCatching { api.getRbacRoleMatrix() }.getOrDefault(RbacRoleMatrixResponseDto())
             commOverview.value = runCatching { api.getAdminCommunicationOverview() }.getOrDefault(AdminCommunicationOverviewDto())
             reports.value = runCatching { api.getAdminReports() }.getOrDefault(AdminReportsDto())
+            financials.value = runCatching { api.listAdminFinancials() }.getOrDefault(AdminFinancialsResponseDto())
             settings.value = runCatching { api.getAdminInstitutionSettings() }.getOrDefault(AdminInstitutionSettingsDto())
             auditEvents.value = runCatching { api.listAuditEvents().items }.getOrDefault(emptyList())
         }
@@ -220,6 +245,30 @@ class AdminViewModel @Inject constructor(
         }
     }
 
+    fun createFinancialRecord(req: CreateFinancialRecordRequest) {
+        viewModelScope.launch {
+            runCatching { api.createAdminFinancial(req) }
+                .onSuccess { feedback.value = "Financial record added"; loadAll() }
+                .onFailure { feedback.value = it.toReadableMessage() }
+        }
+    }
+
+    fun markFinancialPaid(id: String) {
+        viewModelScope.launch {
+            runCatching { api.updateAdminFinancial(id, UpdateFinancialRecordRequest(status = "PAID")) }
+                .onSuccess { feedback.value = "Marked as PAID"; loadAll() }
+                .onFailure { feedback.value = it.toReadableMessage() }
+        }
+    }
+
+    fun deleteFinancialRecord(id: String) {
+        viewModelScope.launch {
+            runCatching { api.deleteAdminFinancial(id) }
+                .onSuccess { feedback.value = "Financial record deleted"; loadAll() }
+                .onFailure { feedback.value = it.toReadableMessage() }
+        }
+    }
+
     fun saveInstitutionSettings(req: UpdateInstitutionSettingsRequest) {
         viewModelScope.launch {
             runCatching { api.updateAdminInstitutionSettings(req) }
@@ -263,6 +312,7 @@ fun AdminConsoleScreen(
     val rbacCatalog by viewModel.rbacCatalog.collectAsState()
     val commOverview by viewModel.commOverview.collectAsState()
     val reports by viewModel.reports.collectAsState()
+    val financials by viewModel.financials.collectAsState()
     val instSettings by viewModel.settings.collectAsState()
     val audits by viewModel.auditEvents.collectAsState()
     val feedbackMsg by viewModel.feedback.collectAsState()
@@ -280,6 +330,8 @@ fun AdminConsoleScreen(
     var showCreateClass by remember { mutableStateOf(false) }
     var showLinkParent by remember { mutableStateOf(false) }
     var userRoleFilter by remember { mutableStateOf("ALL") }
+    val userSearchQuery by viewModel.userSearchQuery.collectAsState()
+    val s = LocalAppStrings.current
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -295,8 +347,8 @@ fun AdminConsoleScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                             Column {
-                                Text("School Administrator", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                                Text(instSettings.name.ifBlank { "Own Institution Scope" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(s.adminConsole, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                                Text(instSettings.name.ifBlank { s.institutionOverview }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         FilledTonalButton(onClick = { showCreateUser = true }, shape = CircleShape) {
@@ -307,25 +359,59 @@ fun AdminConsoleScreen(
                     }
                 }
                 ScrollableTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface, edgePadding = 8.dp) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Dashboard") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users & Parents") })
-                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Classes & Academics") })
-                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Permissions") })
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text(s.institutionOverview) })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("${s.students} & ${s.parents}") })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text(s.classrooms) })
+                    Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text(s.permissions) })
                     Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("Comms") })
-                    Tab(selected = tab == 5, onClick = { tab = 5 }, text = { Text("Reports & Settings") })
-                    Tab(selected = tab == 6, onClick = { tab = 6 }, text = { Text("Audits") })
+                    Tab(selected = tab == 5, onClick = { tab = 5 }, text = { Text(s.financialRecords) })
+                    Tab(selected = tab == 6, onClick = { tab = 6 }, text = { Text(s.settings) })
+                    Tab(selected = tab == 7, onClick = { tab = 7 }, text = { Text(s.recentAuditActivity) })
                 }
             }
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
-                0 -> AdminDashboardTab(dash, onJumpUsers = { tab = 1 }, onJumpPermissions = { tab = 3 })
+                0 -> AdminDashboardTab(dash, onJumpUsers = { tab = 1 }, onJumpPermissions = { tab = 3 }, onJumpFinancials = { tab = 5 })
                 1 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        OutlinedTextField(
+                            value = userSearchQuery,
+                            onValueChange = { viewModel.searchUsers(it, userRoleFilter) },
+                            placeholder = { Text(s.searchAdminPlaceholder) },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = {
+                                if (userSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.searchUsers("", userRoleFilter) }) {
+                                        Icon(Icons.Default.Close, "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     item {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("ALL", "TEACHER", "STUDENT", "GUARDIAN", "PENDING").forEach { f ->
-                                FilterChip(selected = userRoleFilter == f, onClick = { userRoleFilter = f }, label = { Text(f) })
+                                val chipLabel = when (f) {
+                                    "ALL" -> s.all
+                                    "TEACHER" -> s.roleTeacher
+                                    "STUDENT" -> s.roleStudent
+                                    "GUARDIAN" -> s.roleParent
+                                    "PENDING" -> s.pending
+                                    else -> f
+                                }
+                                FilterChip(
+                                    selected = userRoleFilter == f,
+                                    onClick = {
+                                        userRoleFilter = f
+                                        viewModel.searchUsers(userSearchQuery, f)
+                                    },
+                                    label = { Text(chipLabel) }
+                                )
                             }
                             FilledTonalButton(onClick = { showLinkParent = true }, shape = CircleShape) { Text("+ Link Parent") }
                         }
@@ -426,14 +512,20 @@ fun AdminConsoleScreen(
                     onPublishAnnouncement = { t, c, a, p -> viewModel.publishSchoolAnnouncement(t, c, a, p) },
                     onModerateMessage = { type, id -> viewModel.moderateMessage(type, id) }
                 )
-                5 -> AdminReportsAndSettingsTab(
+                5 -> AdminFinancialsTab(
+                    financials = financials,
+                    onAddRecord = { viewModel.createFinancialRecord(it) },
+                    onMarkPaid = { viewModel.markFinancialPaid(it) },
+                    onDeleteRecord = { viewModel.deleteFinancialRecord(it) }
+                )
+                6 -> AdminReportsAndSettingsTab(
                     reports = reports,
                     settings = instSettings,
                     onSaveSettings = { viewModel.saveInstitutionSettings(it) },
                     onSyncBackup = { viewModel.syncFirestoreBackup() },
                     onRestoreBackup = { viewModel.restoreFromFirestore() }
                 )
-                6 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                7 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(audits, key = { it.id }) { a ->
                         ScholarisCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

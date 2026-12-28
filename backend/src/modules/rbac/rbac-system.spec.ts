@@ -40,7 +40,6 @@ function makeInMemoryRbacHarness() {
     { id: 'inst-b', name: 'Beta College', slug: 'beta', isActive: true, settings: {} },
   ];
   const users: Array<{ id: string; email: string; institutionId: string; displayName: string; isActive: boolean }> = [
-    { id: 'sa-1', email: 'superadmin@smartclass.io', institutionId: 'inst-a', displayName: 'Super Admin', isActive: true },
     { id: 'adm-a', email: 'admin@alpha.edu', institutionId: 'inst-a', displayName: 'Admin Alpha', isActive: true },
     { id: 'tch-a', email: 'teacher@alpha.edu', institutionId: 'inst-a', displayName: 'Teacher Alpha', isActive: true },
     { id: 'stu-a', email: 'student@alpha.edu', institutionId: 'inst-a', displayName: 'Student Alpha', isActive: true },
@@ -336,17 +335,17 @@ function makeHttpContext(
 }
 
 describe('Centralized RBAC & Scope Authorization System', () => {
-  it('defines all 5 canonical roles and all 13 permission categories', () => {
+  it('defines canonical roles up to ADMIN (no PLATFORM_SUPER_ADMIN) and all 13 permission categories', () => {
     const roleCodes = SYSTEM_ROLE_DEFINITIONS.map((r) => r.code);
     expect(roleCodes).toEqual(
       expect.arrayContaining([
-        RoleName.PLATFORM_SUPER_ADMIN,
         RoleName.ADMIN,
         RoleName.TEACHER,
         RoleName.STUDENT,
         RoleName.GUARDIAN,
       ]),
     );
+    expect(roleCodes as string[]).not.toContain('PLATFORM_SUPER_ADMIN');
 
     const catalogCategories = new Set(PERMISSION_CATALOG.map((p) => p.category));
     for (const category of Object.values(PermissionCategory)) {
@@ -372,14 +371,15 @@ describe('Centralized RBAC & Scope Authorization System', () => {
     for (const code of expectedExamples) {
       expect(allCodes).toContain(code);
     }
-    expect(DEFAULT_ROLE_PERMISSIONS[RoleName.PLATFORM_SUPER_ADMIN]).toEqual(allCodes);
+    expect(allCodes.some((c) => c.startsWith('platform.'))).toBe(false);
+    expect(allCodes).not.toContain('institutions.create');
+    expect(DEFAULT_ROLE_PERMISSIONS[RoleName.ADMIN]).toEqual(allCodes);
   });
 
-  it('enforces PermissionsGuard default-deny across all 5 roles and logs denied attempts', async () => {
+  it('enforces PermissionsGuard default-deny across all roles and logs denied attempts', async () => {
     const { service, auditLogMock } = makeInMemoryRbacHarness();
     await service.seedCatalog();
 
-    const superAdmin = makeAuthUser('sa-1', 'inst-a', [RoleName.PLATFORM_SUPER_ADMIN]);
     const schoolAdmin = makeAuthUser('adm-a', 'inst-a', [RoleName.ADMIN]);
     const teacher = makeAuthUser('tch-a', 'inst-a', [RoleName.TEACHER]);
     const student = makeAuthUser('stu-a', 'inst-a', [RoleName.STUDENT]);
@@ -420,12 +420,8 @@ describe('Centralized RBAC & Scope Authorization System', () => {
     // Public route bypasses permission checks
     expect((await runGuard(undefined, ['users.delete'], 'ALL', true)).result).toBe(true);
 
-    // 1. Platform Super Admin: can provision institutions and manage permissions
-    expect((await runGuard(superAdmin, ['institutions.create', 'permissions.manage'])).result).toBe(true);
-
-    // 2. School Admin: can manage users & permissions inside own school, DENIED institutions.create
+    // 1. School Admin: can manage users & permissions inside own school
     expect((await runGuard(schoolAdmin, ['users.create', 'permissions.manage'])).result).toBe(true);
-    await expect(runGuard(schoolAdmin, ['institutions.create'])).rejects.toThrow(ForbiddenException);
 
     // 3. Teacher: can create assignments & mark attendance, DENIED users.create & permissions.manage
     expect((await runGuard(teacher, ['assignments.create', 'attendance.mark'])).result).toBe(true);
@@ -503,30 +499,15 @@ describe('Centralized RBAC & Scope Authorization System', () => {
     await service.seedCatalog();
 
     const adminAlpha = makeAuthUser('adm-a', 'inst-a', [RoleName.ADMIN]);
-    const superAdmin = makeAuthUser('sa-1', 'inst-a', [RoleName.PLATFORM_SUPER_ADMIN]);
 
-    // 1. Admin cannot modify PLATFORM_SUPER_ADMIN permissions
+    // 1. Admin cannot modify own (ADMIN) role permissions
     await expect(
-      service.updateInstitutionRolePermissions(adminAlpha, RoleName.PLATFORM_SUPER_ADMIN, [
+      service.updateInstitutionRolePermissions(adminAlpha, RoleName.ADMIN, [
         { code: 'users.view', granted: false },
       ]),
     ).rejects.toThrow(ForbiddenException);
 
-    // 2. Admin cannot modify own (ADMIN) role permissions
-    await expect(
-      service.updateInstitutionRolePermissions(adminAlpha, RoleName.ADMIN, [
-        { code: 'institutions.create', granted: true },
-      ]),
-    ).rejects.toThrow(ForbiddenException);
-
-    // 3. Admin cannot grant TEACHER a permission the Admin does not hold (institutions.create)
-    await expect(
-      service.updateInstitutionRolePermissions(adminAlpha, RoleName.TEACHER, [
-        { code: 'institutions.create', granted: true },
-      ]),
-    ).rejects.toThrow(ForbiddenException);
-
-    // 4. Admin cannot customize Beta College permissions (cross-institution denial)
+    // 2. Admin cannot customize Beta College permissions (cross-institution denial)
     await expect(
       service.updateInstitutionRolePermissions(
         adminAlpha,
@@ -536,26 +517,21 @@ describe('Centralized RBAC & Scope Authorization System', () => {
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    // 5. Unknown permission code rejected cleanly
+    // 3. Unknown permission code rejected cleanly
     await expect(
       service.updateInstitutionRolePermissions(adminAlpha, RoleName.STUDENT, [
         { code: 'fake.permission.inject', granted: true },
       ]),
     ).rejects.toThrow(BadRequestException);
 
-    // 6. Self role assignment blocked
+    // 4. Self role assignment blocked
     await expect(
       service.assignUserRoleSecure(adminAlpha, 'adm-a', RoleName.TEACHER),
     ).rejects.toThrow(ForbiddenException);
 
-    // 7. Non-super-admin cannot grant PLATFORM_SUPER_ADMIN role
-    await expect(
-      service.assignUserRoleSecure(adminAlpha, 'tch-a', RoleName.PLATFORM_SUPER_ADMIN),
-    ).rejects.toThrow(ForbiddenException);
-
-    // 8. Platform Super Admin can assign ADMIN across institutions; revoking terminates active sessions
-    await service.assignUserRoleSecure(superAdmin, 'stu-b', RoleName.ADMIN, 'inst-b');
-    await service.revokeUserRoleSecure(superAdmin, 'stu-b', RoleName.ADMIN, 'inst-b');
+    // 5. Revoking a role terminates active sessions
+    await service.assignUserRoleSecure(adminAlpha, 'stu-a', RoleName.TEACHER, 'inst-a');
+    await service.revokeUserRoleSecure(adminAlpha, 'stu-a', RoleName.TEACHER, 'inst-a');
     expect(sessionUpdateMock).toHaveBeenCalled();
 
     expect(auditLogMock.log).toHaveBeenCalledWith(
@@ -563,29 +539,24 @@ describe('Centralized RBAC & Scope Authorization System', () => {
     );
   });
 
-  it('enforces scope-based authorization (institution, classroom, linked child) and role hierarchy', async () => {
+  it('enforces scope-based authorization (institution, classroom, linked child)', async () => {
     const { service, courseRepo, enrollmentRepo } = makeInMemoryRbacHarness();
     await service.seedCatalog();
 
-    const superAdmin = makeAuthUser('sa-1', 'inst-a', [RoleName.PLATFORM_SUPER_ADMIN]);
     const adminAlpha = makeAuthUser('adm-a', 'inst-a', [RoleName.ADMIN]);
     const teacherAlpha = makeAuthUser('tch-a', 'inst-a', [RoleName.TEACHER]);
     const studentAlpha = makeAuthUser('stu-a', 'inst-a', [RoleName.STUDENT]);
     const parentAlpha = makeAuthUser('par-a', 'inst-a', [RoleName.GUARDIAN]);
 
-    // RolesGuard hierarchy: PLATFORM_SUPER_ADMIN inherits @Roles(ADMIN), ADMIN does NOT inherit PLATFORM_SUPER_ADMIN
+    // RolesGuard enforces ADMIN role strictly
     const rolesReflectorAdmin = { getAllAndOverride: () => [RoleName.ADMIN] } as unknown as Reflector;
-    const rolesReflectorSuper = { getAllAndOverride: () => [RoleName.PLATFORM_SUPER_ADMIN] } as unknown as Reflector;
     const rolesGuardAdmin = new RolesGuard(rolesReflectorAdmin);
-    const rolesGuardSuper = new RolesGuard(rolesReflectorSuper);
-
-    expect(rolesGuardAdmin.canActivate(makeHttpContext(superAdmin).ctx)).toBe(true);
-    expect(() => rolesGuardSuper.canActivate(makeHttpContext(adminAlpha).ctx)).toThrow(ForbiddenException);
+    expect(rolesGuardAdmin.canActivate(makeHttpContext(adminAlpha).ctx)).toBe(true);
+    expect(() => rolesGuardAdmin.canActivate(makeHttpContext(teacherAlpha).ctx)).toThrow(ForbiddenException);
 
     // Institution scope
     await service.assertInstitutionScope(adminAlpha, 'inst-a');
     await expect(service.assertInstitutionScope(adminAlpha, 'inst-b')).rejects.toThrow(ForbiddenException);
-    await expect(service.assertInstitutionScope(superAdmin, 'inst-b')).resolves.toBeUndefined();
 
     // Classroom scope (Teacher assigned to course-a1 only, NOT course-a2 or course-b1)
     await expect(
@@ -604,11 +575,8 @@ describe('Centralized RBAC & Scope Authorization System', () => {
       service.assertClassroomScope(studentAlpha, 'course-a2', { requireManage: false }),
     ).rejects.toThrow(ForbiddenException);
 
-    // CourseAccessGuard allows PLATFORM_SUPER_ADMIN across institutions while isolating ADMIN
+    // CourseAccessGuard isolates ADMIN strictly to own institution
     const courseGuard = new CourseAccessGuard(new Reflector(), courseRepo, enrollmentRepo);
-    expect(
-      await courseGuard.canActivate(makeHttpContext(superAdmin, {}, { courseId: 'course-b1' }).ctx),
-    ).toBe(true);
     await expect(
       courseGuard.canActivate(makeHttpContext(adminAlpha, {}, { courseId: 'course-b1' }).ctx),
     ).rejects.toThrow(ForbiddenException);
@@ -621,15 +589,6 @@ describe('Centralized RBAC & Scope Authorization System', () => {
     // Teacher student scope: shared course student allowed, non-course student denied
     await expect(service.assertStudentRecordScope(teacherAlpha, 'stu-a')).resolves.toBeDefined();
     await expect(service.assertStudentRecordScope(teacherAlpha, 'stu-a2')).rejects.toThrow(ForbiddenException);
-
-    // Platform Super Admin multi-institution provisioning
-    const newInst = await service.createInstitutionAsSuperAdmin(superAdmin, {
-      name: 'Gamma Institute',
-      slug: 'gamma-inst',
-      domain: 'gamma.edu',
-    });
-    expect(newInst.slug).toBe('gamma-inst');
-    expect((await service.listAllInstitutions()).length).toBe(3);
   });
 
   it('immediately enforces School Admin live Control Centre toggles across Teacher, Student, and Parent capabilities', async () => {

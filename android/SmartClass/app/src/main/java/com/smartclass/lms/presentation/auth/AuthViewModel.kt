@@ -158,6 +158,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun handleGoogleSignInResult(
+        activity: Activity? = null,
         data: Intent?,
         institutionSlug: String? = null,
         role: String = "STUDENT",
@@ -165,7 +166,7 @@ class AuthViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null, infoMessage = null)
-            applyAuthResult(authRepository.loginWithGoogleResult(data, institutionSlug, role, expectedRole))
+            applyAuthResult(authRepository.loginWithGoogleResult(activity, data, institutionSlug, role, expectedRole))
         }
     }
 
@@ -402,9 +403,25 @@ class AuthViewModel @Inject constructor(
         )
     }
 
+    // TEMP TEST PREVIEW — in-memory role preview session (never persisted or sent to backend)
+    fun continueWithoutLogin(role: String) {
+        val preview = com.smartclass.lms.presentation.home.PreviewDemoData.buildSession(role)
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            isLoggedIn = true,
+            isAddingAccount = false,
+            activeSession = preview,
+            error = null,
+            infoMessage = null
+        )
+    }
+
     fun logout() {
         viewModelScope.launch {
-            authRepository.logout()
+            val current = _uiState.value.activeSession
+            if (!com.smartclass.lms.presentation.home.PreviewDemoData.isPreviewSession(current)) {
+                authRepository.logout()
+            }
             _uiState.value = AuthUiState(
                 isLoggedIn = false,
                 firebaseEnabled = authRepository.isFirebaseAuthEnabled(),
